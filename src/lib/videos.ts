@@ -1,6 +1,7 @@
 import { exec, logActivity, row, rows } from "./db";
 import { FOLDER_MIME, Google, type DriveFile } from "./google";
-import { PLATFORMS, getPosting, getSetting, getSlots, platformOn, setSetting, type Platform } from "./settings";
+import { PLATFORMS, getPosting, getSetting, platformOn, setSetting, type Platform, type Posting } from "./settings";
+import { hoursFor, ruleFor, specialsToProps, type Special } from "./plan";
 
 export const TXT_NAME = "Description_Hashtags.txt";
 export type Status = "draft" | "uploading" | "ready" | "posting" | "posted" | "failed";
@@ -117,23 +118,61 @@ export const istDate = (t = Date.now()) => new Date(t + IST).toISOString().slice
 const istTs = (date: string, hm: string) => Date.parse(`${date}T${hm}:00+05:30`);
 const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400e3).toISOString().slice(0, 10);
 
-/* When each waiting video goes out: one per slot, oldest day first, never before its date. */
-export async function schedule(userId: number, days = 30) {
-  const queue = await rows<Pick<Video, "id" | "post_date" | "position" | "title" | "status">>(
+export function specials(p: Posting): Special[] {
+  try { const l = JSON.parse(p.special || "[]"); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+/* the same settings the poster reads from the Drive root folder */
+export function planCfg(p: Posting) {
+  return { cfg_mode: p.mode, cfg_win: p.window, cfg_slots: p.slots, ...specialsToProps(specials(p)) };
+}
+const pad = (h: number) => `${String(h).padStart(2, "0")}:00`;
+
+async function waiting(userId: number) {
+  return rows<Pick<Video, "id" | "post_date" | "position" | "title" | "status">>(
     "SELECT id, post_date, position, title, status FROM videos WHERE user_id = ? AND status IN ('draft','uploading','ready','posting') ORDER BY post_date, position, id",
     [userId],
   );
+}
+async function postedOn(userId: number, date: string) {
+  const r = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = ?", [userId, date]);
+  return Number(r?.n || 0);
+}
+
+/* Today's posting hours and rule (same numbers the poster uses) */
+export async function planToday(userId: number) {
+  const p = await getPosting(userId);
+  const today = istDate();
+  const rule = ruleFor(today, planCfg(p));
+  const n = (await waiting(userId)).filter((v) => v.post_date <= today).length + (await postedOn(userId, today));
+  return { rule, hours: hoursFor(rule, n).map(pad), mode: p.mode, window: p.window };
+}
+
+/* When each waiting video goes out. A day's videos are spread over that day's posting hours; videos never go
+   out before their date; a day the poster could not finish rolls over to the next day first. */
+export async function schedule(userId: number, days = 30) {
+  const queue = await waiting(userId);
+  const cfg = planCfg(await getPosting(userId));
   const out: { id: number; at: string; title: string; status: Status; date: string }[] = [];
   const now = Date.now();
   const today = istDate();
-  const slots = await getSlots(userId);
+  const doneToday = await postedOn(userId, today);
   for (let d = 0; d < days && queue.length; d++) {
     const date = addDays(today, d);
-    for (const slot of slots) {
-      const ts = istTs(date, slot);
-      if (ts <= now) continue;
+    const avail = queue.filter((v) => v.post_date <= date).length;
+    const hours = hoursFor(ruleFor(date, cfg), avail + (d === 0 ? doneToday : 0));
+    let times = hours.map((h) => istTs(date, pad(h)));
+    if (d === 0) {
+      /* hours already used today are done; hours that passed without a post are caught up at the next hourly runs */
+      times = times.slice(doneToday);
+      const future = times.filter((t) => t > now);
+      const late = times.length - future.length;
+      const extra: number[] = [];
+      for (let t = Math.ceil((now + IST) / 3600e3) * 3600e3 - IST; extra.length < late && t <= istTs(date, pad(22)); t += 3600e3) if (!future.includes(t)) extra.push(t);
+      times = [...extra, ...future].sort((a, b) => a - b);
+    }
+    for (const ts of times) {
       const i = queue.findIndex((v) => v.post_date <= date);
-      if (i === -1 || queue[i].post_date > date) continue;
+      if (i === -1) break;
       const [v] = queue.splice(i, 1);
       out.push({ id: v.id, at: new Date(ts).toISOString(), title: v.title, status: v.status, date: v.post_date });
     }
@@ -141,13 +180,7 @@ export async function schedule(userId: number, days = 30) {
   return out;
 }
 export async function nextSlot(userId: number) {
-  const today = istDate();
-  const slots = await getSlots(userId);
-  for (const d of [0, 1]) for (const s of slots) {
-    const ts = istTs(addDays(today, d), s);
-    if (ts > Date.now()) return new Date(ts).toISOString();
-  }
-  return "";
+  return (await schedule(userId, 3))[0]?.at ?? "";
 }
 
 export async function videoFor(userId: number, id: number) {
@@ -188,13 +221,8 @@ export async function pushConfig(userId: number) {
   const off: string[] = [];
   for (const k of Object.keys(PLATFORMS) as Platform[]) if (!(await platformOn(userId, k))) off.push(k);
   const props: Record<string, string | null> = {
-    cfg_slots: p.slots, cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_vid_vol: p.vid_vol, cfg_off: off.join(",") || null,
+    ...planCfg(p), cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_vid_vol: p.vid_vol, cfg_off: off.join(",") || null,
   };
-  /* slots that already passed today count as used, so a new time list never posts a missed slot late */
-  const cur = await g.props(root);
-  const hm = new Date(Date.now() + IST).toISOString().slice(11, 16);
-  const passed = p.slots.split(",").filter((s) => s && s <= hm).sort().pop();
-  if (passed && (cur.last_slot || "") < `${istDate()} ${passed}`) props.last_slot = `${istDate()} ${passed}`;
   await g.setProps(root, props);
 }
 

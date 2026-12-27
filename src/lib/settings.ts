@@ -35,7 +35,7 @@ export const APP_DEFS: Record<string, { label: string; secret: boolean; help: st
 };
 
 /* posting options; copied to the Drive root folder (cfg_* markers) for the GitHub poster */
-export const POSTING_DEFAULTS = { slots: SLOTS.join(","), yt_privacy: "public", yt_category: "22", yt_playlist: "", fb_format: "auto", vid_vol: "20" };
+export const POSTING_DEFAULTS = { slots: SLOTS.join(","), yt_privacy: "public", yt_category: "22", yt_playlist: "", fb_format: "auto", vid_vol: "20", mode: "auto", window: "10-22", special: "[]" };
 export type Posting = typeof POSTING_DEFAULTS;
 export async function getPosting(userId: number): Promise<Posting> {
   const out = { ...POSTING_DEFAULTS };

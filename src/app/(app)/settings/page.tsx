@@ -1,9 +1,10 @@
 "use client";
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle2, Clock, Eye, Music, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
+import { CalendarDays, CheckCircle2, Clock, Eye, Music, Plus, Trash2, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { api, useApi } from "@/lib/client";
+import { api, todayIST, useApi } from "@/lib/client";
+import { hoursFor, parseWin, type Special } from "@/lib/plan";
 import { AsyncButton, Card, Modal, PLATFORM_UI, PageHeader, PasswordInput, Skeleton, Toggle, clsx, type PlatformKey } from "@/components/ui";
 import { SETUP_GUIDES } from "@/components/guides";
 import { CATEGORIES } from "@/components/formats";
@@ -142,24 +143,111 @@ function PostingCard({ initial }: { initial: any }) {
   useEffect(() => setF(initial), [initial]);
   const slots: string[] = f.slots.split(",").filter(Boolean);
   const toggle = (h: string) => setF({ ...f, slots: (slots.includes(h) ? slots.filter((s) => s !== h) : [...slots, h]).sort().join(",") });
+  const special: Special[] = (() => { try { return JSON.parse(f.special || "[]"); } catch { return []; } })();
+  const setSpecial = (l: Special[]) => setF({ ...f, special: JSON.stringify(l) });
+  const [ws, we] = String(f.window || "10-22").split("-").map(Number);
   const dirty = JSON.stringify(f) !== JSON.stringify(initial);
+  const preview = (n: number) => hoursFor({ mode: "auto", hours: parseWin(f.window), special: false }, n).map((h) => label12(`${String(h).padStart(2, "0")}:00`)).join(", ");
   return (
     <Card className="mb-6">
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="flex items-center gap-2 font-semibold"><Clock className="size-4 text-amber-400" />Posting</h3>
-          <p className="mt-1 text-sm text-[var(--color-muted)]">One video goes out at each time you pick (IST). The poster reads this on every run, no code change needed.</p>
-        </div>
+      <div className="mb-4">
+        <h3 className="flex items-center gap-2 font-semibold"><Clock className="size-4 text-amber-400" />Posting</h3>
+        <p className="mt-1 text-sm text-[var(--color-muted)]">When videos go out (IST). The poster reads this on every run, no code change needed.</p>
       </div>
-      <label className="lbl">Posting times · {slots.length} a day</label>
-      <div className="flex flex-wrap gap-2">
-        {HOURS.map((h) => (
-          <motion.button key={h} whileTap={{ scale: 0.92 }} onClick={() => toggle(h)}
-            className={clsx("rounded-xl border px-3 py-1.5 text-sm tabular-nums transition-colors", slots.includes(h) ? "border-amber-400/50 bg-amber-400/15 text-amber-200" : "border-white/10 text-[var(--color-muted)] hover:border-white/25 hover:text-white")}>
-            {label12(h)}
-          </motion.button>
+
+      <div className="mb-4 inline-flex rounded-xl bg-white/[.05] p-1">
+        {([["auto", "Auto: as many as I upload"], ["fixed", "Fixed times"]] as const).map(([k, l]) => (
+          <button key={k} onClick={() => setF({ ...f, mode: k })} className={clsx("relative rounded-lg px-4 py-1.5 text-sm font-medium transition-colors", f.mode === k ? "text-white" : "text-[var(--color-muted)] hover:text-white")}>
+            {f.mode === k && <motion.span layoutId="mode-pill" className="absolute inset-0 rounded-lg bg-gradient-to-r from-amber-500/30 to-pink-500/30" />}
+            <span className="relative">{l}</span>
+          </button>
         ))}
       </div>
+
+      {f.mode === "auto" ? (
+        <div>
+          <p className="mb-3 text-sm text-[var(--color-muted)]">Each day&apos;s videos are spread evenly between these hours. Upload 2 for a day and 2 go out, upload 8 and 8 go out. Other days are not affected.</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm">Between</span>
+            <select className="input w-auto" value={ws} onChange={(e) => setF({ ...f, window: `${Math.min(Number(e.target.value), we)}-${we}` })}>
+              {HOURS.map((h) => <option key={h} value={Number(h.slice(0, 2))}>{label12(h)}</option>)}
+            </select>
+            <span className="text-sm">and</span>
+            <select className="input w-auto" value={we} onChange={(e) => setF({ ...f, window: `${ws}-${Math.max(Number(e.target.value), ws)}` })}>
+              {HOURS.map((h) => <option key={h} value={Number(h.slice(0, 2))}>{label12(h)}</option>)}
+            </select>
+            <span className="text-xs text-[var(--color-muted)]">up to {we - ws + 1} a day</span>
+          </div>
+          <div className="mt-3 grid gap-1 rounded-xl bg-white/[.04] p-3 text-xs text-[var(--color-muted)]">
+            {[1, 2, 3, 5].map((n) => <div key={n}><b className="text-white">{n} video{n > 1 ? "s" : ""}</b> → {preview(n)}</div>)}
+          </div>
+        </div>
+      ) : (
+        <div>
+          <label className="lbl">Posting times · {slots.length} a day</label>
+          <div className="flex flex-wrap gap-2">
+            {HOURS.map((h) => (
+              <motion.button key={h} whileTap={{ scale: 0.92 }} onClick={() => toggle(h)}
+                className={clsx("rounded-xl border px-3 py-1.5 text-sm tabular-nums transition-colors", slots.includes(h) ? "border-amber-400/50 bg-amber-400/15 text-amber-200" : "border-white/10 text-[var(--color-muted)] hover:border-white/25 hover:text-white")}>
+                {label12(h)}
+              </motion.button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-[var(--color-muted)]">One video per time. If a day has more videos than times, the rest go out the next day first.</p>
+        </div>
+      )}
+
+      <div className="mt-6 rounded-2xl border border-white/10 bg-white/[.02] p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-medium"><CalendarDays className="size-4 text-pink-300" />Special days</div>
+            <p className="text-xs text-[var(--color-muted)]">A date or date range with its own timing, e.g. New Year or a festival week. Other days stay as above.</p>
+          </div>
+          {special.length < 10 && (
+            <button className="btn btn-ghost py-1.5 text-sm" onClick={() => setSpecial([...special, { from: todayIST(), to: todayIST(), mode: "auto", win: f.window || "10-22" }])}><Plus className="size-4" /> Add special day</button>
+          )}
+        </div>
+        {!special.length && <p className="text-xs text-[var(--color-muted)]">None.</p>}
+        <AnimatePresence initial={false}>
+          {special.map((x, i) => {
+            const put = (p: Partial<Special>) => setSpecial(special.map((y, j) => (j === i ? { ...y, ...p } : y)));
+            const [a, b] = String(x.win || "10-22").split("-").map(Number);
+            const hrs = String(x.hours || "").split(",").filter(Boolean);
+            return (
+              <motion.div key={i} layout initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} className="mb-2 rounded-xl border border-white/5 bg-white/[.03] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input type="date" className="input w-auto py-1.5" value={x.from} onChange={(e) => put({ from: e.target.value, to: x.to < e.target.value ? e.target.value : x.to })} />
+                  <span className="text-sm text-[var(--color-muted)]">to</span>
+                  <input type="date" className="input w-auto py-1.5" value={x.to} min={x.from} onChange={(e) => put({ to: e.target.value })} />
+                  <select className="input w-auto py-1.5" value={x.mode} onChange={(e) => put({ mode: e.target.value as Special["mode"] })}>
+                    <option value="auto">Auto between</option><option value="fixed">Fixed times</option>
+                  </select>
+                  {x.mode === "auto" && (
+                    <>
+                      <select className="input w-auto py-1.5" value={a} onChange={(e) => put({ win: `${Math.min(Number(e.target.value), b)}-${b}` })}>{HOURS.map((h) => <option key={h} value={Number(h.slice(0, 2))}>{label12(h)}</option>)}</select>
+                      <span className="text-sm text-[var(--color-muted)]">and</span>
+                      <select className="input w-auto py-1.5" value={b} onChange={(e) => put({ win: `${a}-${Math.max(Number(e.target.value), a)}` })}>{HOURS.map((h) => <option key={h} value={Number(h.slice(0, 2))}>{label12(h)}</option>)}</select>
+                    </>
+                  )}
+                  <button className="ml-auto rounded-lg p-2 text-[var(--color-muted)] hover:bg-red-500/15 hover:text-red-300" title="Remove" onClick={() => setSpecial(special.filter((_, j) => j !== i))}><Trash2 className="size-4" /></button>
+                </div>
+                {x.mode === "fixed" && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {HOURS.map((h) => {
+                      const n = String(Number(h.slice(0, 2))); const on = hrs.includes(n);
+                      return (
+                        <button key={h} onClick={() => put({ hours: (on ? hrs.filter((z) => z !== n) : [...hrs, n]).sort((p, q) => Number(p) - Number(q)).join(",") })}
+                          className={clsx("rounded-lg border px-2 py-1 text-xs tabular-nums", on ? "border-pink-400/50 bg-pink-400/15 text-pink-200" : "border-white/10 text-[var(--color-muted)] hover:text-white")}>{label12(h)}</button>
+                      );
+                    })}
+                  </div>
+                )}
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
+
       <div className="mt-5 grid gap-4 md:grid-cols-5">
         <div>
           <label className="lbl">YouTube visibility</label>
@@ -199,7 +287,7 @@ function PostingCard({ initial }: { initial: any }) {
       </p>
       <div className="mt-5 flex items-center justify-end gap-3 border-t border-white/5 pt-4">
         {dirty && <span className="text-xs text-amber-300">Not saved yet</span>}
-        <AsyncButton className="btn btn-primary" disabled={!dirty || !slots.length} onClick={async () => {
+        <AsyncButton className="btn btn-primary" disabled={!dirty || (f.mode === "fixed" && !slots.length)} onClick={async () => {
           try { const r = await api("posting.save", f); toast.success("Posting settings saved"); if (r.warning) toast.warning(r.warning); }
           catch (e: any) { toast.error(e.message); }
         }}><Save className="size-4" /> Save posting</AsyncButton>

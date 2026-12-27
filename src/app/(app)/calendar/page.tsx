@@ -6,6 +6,7 @@ import { fmtDate, todayIST, useApi } from "@/lib/client";
 import { Card, PageHeader, Skeleton, StatusBadge, clsx } from "@/components/ui";
 
 const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const hr = (h: string | number) => { const n = Number(h); return `${n % 12 || 12} ${n < 12 ? "AM" : "PM"}`; };
 const istDay = (iso: string) => new Date(new Date(iso).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 export default function CalendarPage() {
@@ -47,7 +48,7 @@ export default function CalendarPage() {
 
   return (
     <>
-      <PageHeader title="Schedule" sub={data ? `Slots every day: ${data.slots.join(" · ")} IST` : " "} />
+      <PageHeader title="Schedule" sub={data ? (data.plan?.mode === "auto" ? `Auto: each day's videos spread between ${hr(data.plan.window.split("-")[0])} and ${hr(data.plan.window.split("-")[1])} IST` : `Fixed times every day: ${data.slots.join(" · ")} IST`) : " "} />
       {!data ? <Skeleton className="h-[560px]" /> : (
         <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
           <Card>
@@ -89,22 +90,18 @@ export default function CalendarPage() {
 
           <Card delay={0.1}>
             <h3 className="font-semibold">{fmtDate(picked)}</h3>
-            <p className="mb-4 text-xs text-[var(--color-muted)]">What goes out in each slot</p>
+            <p className="mb-4 text-xs text-[var(--color-muted)]">What goes out that day</p>
             <div className="space-y-2">
-              {data.slots.map((slot: string, i: number) => {
-                const s = slotsFor.find((x: any) => new Date(new Date(x.at).getTime() + 5.5 * 3600e3).toISOString().slice(11, 16) === slot);
-                return (
-                  <motion.div key={slot} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className="flex gap-3 rounded-xl border border-white/5 bg-white/[.02] p-3">
-                    <div className="flex w-14 shrink-0 items-center gap-1 text-xs font-semibold text-[var(--color-muted)]"><Clock className="size-3" />{slot}</div>
-                    {s ? (
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium">{s.title}</div>
-                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--color-muted)]"><StatusBadge status={s.status} /> from {fmtDate(s.date)}</div>
-                      </div>
-                    ) : <div className="text-sm text-[var(--color-muted)]">{picked < today ? "—" : "empty"}</div>}
-                  </motion.div>
-                );
-              })}
+              {slotsFor.map((s: any, i: number) => (
+                <motion.div key={s.id} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className="flex gap-3 rounded-xl border border-white/5 bg-white/[.02] p-3">
+                  <div className="flex w-16 shrink-0 items-center gap-1 text-xs font-semibold text-[var(--color-muted)]"><Clock className="size-3" />{new Date(s.at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}</div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">{s.title}</div>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--color-muted)]"><StatusBadge status={s.status} /> from {fmtDate(s.date)}</div>
+                  </div>
+                </motion.div>
+              ))}
+              {!slotsFor.length && <div className="rounded-xl border border-white/5 bg-white/[.02] p-3 text-sm text-[var(--color-muted)]">{picked < today ? "—" : "Nothing planned. Upload videos for this date."}</div>}
             </div>
             {byDay.get(picked) && <p className="mt-4 text-xs text-[var(--color-muted)]">{byDay.get(picked)!.n} video(s) are filed under this day.</p>}
           </Card>

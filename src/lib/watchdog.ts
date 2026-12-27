@@ -1,11 +1,11 @@
-/* Safety net for GitHub's scheduled runs, which GitHub sometimes starts late or skips.
-   While this Mac is on, every 5 minutes: if a posting slot is due (5 to 120 minutes old) and the poster has not
-   used it yet (last_slot on the Drive folder), start one "scheduled" run on GitHub. The poster itself checks the
-   slot again, so a late GitHub run and this one never post twice. */
+/* Safety net for GitHub's hourly schedule, which GitHub sometimes starts late or skips.
+   The poster stamps last_check on the Drive folder on every scheduled run. While this Mac is on, every 5 minutes:
+   between 9:05 and 22:59 IST, if no scheduled run happened in the last 65 minutes, start one on GitHub
+   ("scheduled" input: it posts only if the day's plan says a video is due, so it never posts extra). */
 import { logActivity, rows } from "./db";
 import { Google } from "./google";
 import { githubDispatch, githubReady } from "./services";
-import { getSetting, getSlots, setSetting } from "./settings";
+import { getSetting, setSetting } from "./settings";
 
 const IST = 5.5 * 3600e3;
 const g = globalThis as unknown as { __dsWatchdog?: NodeJS.Timeout };
@@ -15,23 +15,16 @@ async function checkUser(userId: number) {
   const root = await getSetting(userId, "drive_root_folder_id");
   if (!root) return;
   const ist = new Date(Date.now() + IST);
-  const today = ist.toISOString().slice(0, 10);
-  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
-  const due = (await getSlots(userId)).filter((s) => {
-    const [h, m] = s.split(":").map(Number);
-    const age = mins - (h * 60 + m);
-    return age >= 5 && age <= 120;
-  }).pop();
-  if (!due) return;
-  const key = `${today} ${due}`;
-  if ((await getSetting(userId, "_watch_slot")) >= key) return; // already started one for this slot
+  const h = ist.getUTCHours(), m = ist.getUTCMinutes();
+  if (h < 9 || h > 22 || (h === 9 && m < 5)) return;
+  if (Date.now() - Number((await getSetting(userId, "_watch_at")) || 0) < 55 * 60e3) return; // started one recently
   const goog = new Google(userId);
   if (!(await goog.ready())) return;
-  const last = (await goog.props(root)).last_slot || "";
-  if (last >= key) return; // posted (or skipped) already
+  const last = Number((await goog.props(root)).last_check || 0);
+  if (Date.now() - last < 65 * 60e3) return; // GitHub ran on time
   await githubDispatch(userId, false, "", true);
-  await setSetting(userId, "_watch_slot", key);
-  await logActivity(userId, "run", `GitHub had not run the ${due} slot yet, so Studio started it`);
+  await setSetting(userId, "_watch_at", String(Date.now()));
+  await logActivity(userId, "run", `GitHub skipped its hourly check, so Studio started it (${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")})`);
 }
 
 export async function watchdogTick() {

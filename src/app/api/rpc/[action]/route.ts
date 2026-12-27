@@ -5,9 +5,9 @@ import { createSession, currentUser, destroySession, type User } from "@/lib/aut
 import { Google } from "@/lib/google";
 import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRuns, githubSyncKeys, instagramAccount } from "@/lib/services";
 import { postNow } from "@/lib/runner";
-import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, getSlots, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
+import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
 import { enabledProviders } from "@/lib/oauth";
-import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
+import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, planToday, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
@@ -120,7 +120,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     const today = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = CURDATE()", [uid]);
     const week = await rows<{ d: string; n: number }>("SELECT DATE(posted_at) d, COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND posted_at > NOW() - INTERVAL 14 DAY GROUP BY d ORDER BY d", [uid]);
     return {
-      counts: await counts(uid), today: Number(today?.n || 0), week, next_slot: await nextSlot(uid), slots: await getSlots(uid),
+      counts: await counts(uid), today: Number(today?.n || 0), week, next_slot: await nextSlot(uid), slots: (await planToday(uid)).hours, plan: await planToday(uid),
       schedule: (await schedule(uid)).slice(0, 10),
       activity: await rows("SELECT type, message, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 12", [uid]),
       live: configured ? await liveInfo(uid, Boolean(body.refresh)) : null,
@@ -239,7 +239,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   async schedule({ user }) {
     return {
-      slots: await getSlots(user.id), schedule: await schedule(user.id, 45),
+      slots: (await planToday(user.id)).hours, plan: await planToday(user.id), schedule: await schedule(user.id, 45),
       days: await rows("SELECT post_date d, COUNT(*) n, SUM(status = 'posted') posted, SUM(status = 'ready') ready, SUM(status IN ('draft','uploading')) pending FROM videos WHERE user_id = ? GROUP BY post_date", [user.id]),
     };
   },
@@ -287,7 +287,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       const v = await getSetting(user.id, k);
       out[k] = { ...d, set: v !== "", value: d.secret ? (v ? "••••••••" + v.slice(-4) : "") : v };
     }
-    return { settings: out, platforms: await platforms(user.id), slots: await getSlots(user.id), posting: await getPosting(user.id), github: await githubReady(user.id), user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
+    return { settings: out, platforms: await platforms(user.id), slots: (await planToday(user.id)).hours, posting: await getPosting(user.id), github: await githubReady(user.id), user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
   },
   async "settings.save"({ user, body }) {
     const clean: Record<string, string> = {};
@@ -308,10 +308,28 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { warning: await afterSettings(user.id) };
   },
   async "posting.save"({ user, body }) {
-    const slots = [...new Set(String(body.slots ?? "").split(",").map((s) => s.trim()).filter((s) => /^(09|1\d|2[0-2]):00$/.test(s)))].sort();
-    if (!slots.length) fail("Pick at least one posting time");
+    const HOUR = /^(09|1\d|2[0-2]):00$/;
+    const slots = [...new Set(String(body.slots ?? "").split(",").map((s) => s.trim()).filter((s) => HOUR.test(s)))].sort();
+    const mode = body.mode === "fixed" ? "fixed" : "auto";
+    if (mode === "fixed" && !slots.length) fail("Pick at least one posting time");
+    const win = (w: unknown) => { const [a, b] = String(w ?? "").split("-").map(Number); return a >= 9 && b <= 22 && a <= b ? `${a}-${b}` : ""; };
+    const window = win(body.window) || POSTING_DEFAULTS.window;
+    let special: any[] = [];
+    try { special = JSON.parse(String(body.special || "[]")); } catch { fail("Bad special days"); }
+    if (!Array.isArray(special) || special.length > 10) fail("Up to 10 special days");
+    special = special.map((x: any, i: number) => {
+      const from = String(x.from || ""), to = String(x.to || x.from || "");
+      if (!isDate(from) || !isDate(to) || to < from) fail(`Special day ${i + 1}: pick a valid date (and end date)`);
+      if (x.mode === "fixed") {
+        const hours = String(x.hours || "").split(",").map(Number).filter((h) => h >= 9 && h <= 22);
+        if (!hours.length) fail(`Special day ${i + 1}: pick at least one time`);
+        return { from, to, mode: "fixed", hours: [...new Set(hours)].sort((a, b) => a - b).join(",") };
+      }
+      return { from, to, mode: "auto", win: win(x.win) || window };
+    }).sort((a, b) => a.from.localeCompare(b.from));
     const v: Record<string, string> = {
-      slots: slots.join(","),
+      mode, window, special: JSON.stringify(special),
+      slots: slots.length ? slots.join(",") : POSTING_DEFAULTS.slots,
       yt_privacy: ["public", "unlisted", "private"].includes(body.yt_privacy) ? body.yt_privacy : POSTING_DEFAULTS.yt_privacy,
       yt_category: /^\d{1,3}$/.test(String(body.yt_category)) ? String(body.yt_category) : POSTING_DEFAULTS.yt_category,
       yt_playlist: str(body, "yt_playlist", 100),
@@ -319,7 +337,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       vid_vol: VOLUMES.includes(Number(body.vid_vol)) ? String(Number(body.vid_vol)) : POSTING_DEFAULTS.vid_vol,
     };
     for (const [k, x] of Object.entries(v)) await setSetting(user.id, `post_${k}`, x);
-    await logActivity(user.id, "settings", `Posting settings saved (times ${v.slots})`);
+    await logActivity(user.id, "settings", `Posting settings saved (${mode === "auto" ? `auto, ${window.replace("-", ":00 to ")}:00` : `times ${v.slots}`}${special.length ? `, ${special.length} special day(s)` : ""})`);
     return { warning: await afterSettings(user.id, false) };
   },
   async "yt.playlists"({ user }) {
