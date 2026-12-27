@@ -4,7 +4,22 @@ import { CheckCircle2, Eye, KeyRound, Lock, Save, ShieldCheck, Wifi, XCircle } f
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, useApi } from "@/lib/client";
-import { AsyncButton, Card, Modal, PLATFORM_UI, PageHeader, Skeleton, Toggle, clsx, type PlatformKey } from "@/components/ui";
+import { AsyncButton, Card, Modal, PLATFORM_UI, PageHeader, PasswordInput, Skeleton, Toggle, clsx, type PlatformKey } from "@/components/ui";
+import { SETUP_GUIDES } from "@/components/guides";
+
+/* same checks as the server, shown while typing */
+const RULES: Record<string, [RegExp, string]> = {
+  google_client_id: [/^\d+-\w+\.apps\.googleusercontent\.com$/, "Should end with .apps.googleusercontent.com"],
+  google_client_secret: [/^GOCSPX-[\w-]+$/, "Should start with GOCSPX-"],
+  google_refresh_token: [/^1\/\/[\w-]+$/, "Should start with 1//"],
+  drive_root_folder_id: [/(^[\w-]{20,}$)|folders\/[\w-]+/, "Paste the folder link or its ID"],
+  fb_token: [/^EAA\w+$/, "Should start with EAA, no spaces"],
+  fb_page_id: [/^\d{6,}$/, "Only digits"],
+  ig_user_id: [/^\d{6,}$/, "Only digits"],
+  github_repo: [/^[\w.-]+\/[\w.-]+$/, "Write it as owner/repo"],
+  github_token: [/^(github_pat_|ghp_)\w+$/, "Should start with github_pat_"],
+};
+const formatHint = (k: string, v: string) => (v && !v.startsWith("••") && RULES[k] && !RULES[k][0].test(v.trim()) ? RULES[k][1] : "");
 
 export default function SettingsPage() {
   const { data, reload } = useApi("settings.get");
@@ -70,6 +85,7 @@ export default function SettingsPage() {
         {[...groups.entries()].map(([g, fields], gi) => (
           <Card key={g} delay={0.05 * gi}>
             <h3 className="mb-4 flex items-center gap-2 font-semibold"><KeyRound className="size-4 text-amber-400" />{g}</h3>
+            {SETUP_GUIDES[g] && <div className="mb-5">{SETUP_GUIDES[g]}</div>}
             <div className="space-y-4">
               {fields.map(([k, d]) => (
                 <div key={k}>
@@ -78,7 +94,7 @@ export default function SettingsPage() {
                     <input className="input font-mono text-[13px]" value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })} onFocus={(e) => d.secret && e.target.value.startsWith("••") && e.target.select()} placeholder={d.secret ? "paste to replace" : ""} spellCheck={false} autoComplete="off" />
                     {d.secret && d.set && <button className="btn btn-ghost px-3" title="Show" onClick={() => setReveal(k)}><Eye className="size-4" /></button>}
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--color-muted)]">{d.help}</p>
+                  {formatHint(k, vals[k] ?? "") ? <p className="mt-1 text-[11px] text-red-400">⚠ {formatHint(k, vals[k] ?? "")}</p> : <p className="mt-1 text-[11px] text-[var(--color-muted)]">{d.help}</p>}
                 </div>
               ))}
             </div>
@@ -105,7 +121,7 @@ function RevealModal({ name, label, onClose }: { name: string | null; label: str
       ) : (
         <form onSubmit={async (e) => { e.preventDefault(); try { setValue((await api("settings.reveal", { name, password: pw })).value); } catch (err: any) { toast.error(err.message); } }}>
           <label className="lbl">Your login password</label>
-          <input type="password" className="input" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
+          <PasswordInput value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
           <button className="btn btn-primary mt-4 w-full"><ShieldCheck className="size-4" /> Show</button>
         </form>
       )}
@@ -119,9 +135,9 @@ function PasswordCard() {
     <Card delay={0.2}>
       <h3 className="mb-4 flex items-center gap-2 font-semibold"><Lock className="size-4 text-pink-400" />Change password</h3>
       <div className="space-y-3">
-        <input type="password" className="input" placeholder="Current password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} autoComplete="current-password" />
-        <input type="password" className="input" placeholder="New password (8+ characters)" value={f.new} onChange={(e) => setF({ ...f, new: e.target.value })} autoComplete="new-password" />
-        <AsyncButton className="btn btn-ghost w-full" disabled={!f.current || f.new.length < 8} onClick={async () => { try { await api("account.password", f); toast.success("Password changed"); setF({ current: "", new: "" }); } catch (e: any) { toast.error(e.message); } }}>Update password</AsyncButton>
+        <PasswordInput placeholder="Current password (empty if you use Google/GitHub login)" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} autoComplete="current-password" />
+        <PasswordInput placeholder="New password (8+ characters)" value={f.new} onChange={(e) => setF({ ...f, new: e.target.value })} autoComplete="new-password" />
+        <AsyncButton className="btn btn-ghost w-full" disabled={f.new.length < 8} onClick={async () => { try { await api("account.password", f); toast.success("Password changed"); setF({ current: "", new: "" }); } catch (e: any) { toast.error(e.message); } }}>Update password</AsyncButton>
       </div>
     </Card>
   );

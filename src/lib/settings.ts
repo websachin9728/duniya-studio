@@ -24,13 +24,23 @@ export const SETTING_DEFS: Record<string, { label: string; secret: boolean; help
   github_token: { label: "Access token", secret: true, help: "Fine-grained token for that repo: Actions read & write. Enables run history and Post now", group: "GitHub runner" },
 };
 
+/* app-wide settings (user 0), managed by the admin */
+export const APP_DEFS: Record<string, { label: string; secret: boolean; help: string; group: string }> = {
+  site_name: { label: "App name", secret: false, help: "Shown on the website and the sidebar", group: "General" },
+  anthropic_api_key: { label: "Claude API key", secret: true, help: "For the support chatbot. platform.claude.com → API keys", group: "Support chatbot" },
+  login_google_id: { label: "Google client ID", secret: false, help: "Google Cloud → Clients → Web application", group: "Login with Google" },
+  login_google_secret: { label: "Google client secret", secret: true, help: "Same Web application client", group: "Login with Google" },
+  login_github_id: { label: "GitHub client ID", secret: false, help: "GitHub → Settings → Developer settings → OAuth Apps", group: "Login with GitHub" },
+  login_github_secret: { label: "GitHub client secret", secret: true, help: "Same OAuth App → Generate a new client secret", group: "Login with GitHub" },
+};
+
 export async function getSetting(userId: number, name: string): Promise<string> {
   const r = await row<{ value: string | null }>("SELECT value FROM settings WHERE user_id = ? AND name = ?", [userId, name]);
   return decrypt(r?.value);
 }
 
 export async function setSetting(userId: number, name: string, value: string) {
-  const secret = SETTING_DEFS[name]?.secret || name.startsWith("_");
+  const secret = (userId === 0 ? APP_DEFS[name]?.secret : SETTING_DEFS[name]?.secret) || name.startsWith("_");
   const stored = value === "" ? "" : secret ? encrypt(value) : value;
   await exec(
     "INSERT INTO settings (user_id, name, value, is_secret) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), is_secret = VALUES(is_secret)",

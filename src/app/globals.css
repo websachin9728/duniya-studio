@@ -117,3 +117,9 @@ table.tbl th { text-align: left; font-weight: 600; font-size: .7rem; letter-spac
 table.tbl td { padding: .8rem 1rem; border-bottom: 1px solid rgb(255 255 255 / .04); vertical-align: middle; }
 table.tbl tbody tr { transition: background .2s; }
 table.tbl tbody tr:hover { background: rgb(255 255 255 / .03); }
+
+.guide ol { list-style: decimal; padding-left: 1.2rem; display: grid; gap: .35rem; }
+.guide ul { list-style: disc; padding-left: 1.2rem; display: grid; gap: .25rem; }
+.guide a { color: #fbbf24; text-decoration: underline; text-underline-offset: 2px; }
+.guide code { background: rgb(255 255 255 / .08); padding: .05rem .35rem; border-radius: .35rem; font-size: .8rem; }
+.guide b { color: #fff; }

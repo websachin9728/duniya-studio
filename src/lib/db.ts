@@ -124,9 +124,37 @@ const SCHEMA = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
+/* later additions (MariaDB: IF NOT EXISTS makes them safe to re-run) */
+const MIGRATIONS = [
+  "ALTER TABLE users MODIFY password_hash VARCHAR(255) NULL",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500) NULL",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS provider VARCHAR(20) NOT NULL DEFAULT 'password'",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan VARCHAR(30) NOT NULL DEFAULT 'free'",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at DATETIME NULL",
+  `CREATE TABLE IF NOT EXISTS support_messages (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    message TEXT NOT NULL,
+    reply TEXT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'open',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    replied_at DATETIME NULL,
+    KEY user_id (user_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS chat_messages (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    role VARCHAR(10) NOT NULL,
+    content TEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY user_id (user_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+];
+
 function install(): Promise<void> {
   g.__dsInstalled ??= (async () => {
     for (const s of SCHEMA) await pool().query(s);
+    for (const s of MIGRATIONS) await pool().query(s);
   })().catch((e) => {
     g.__dsInstalled = undefined;
     throw e;

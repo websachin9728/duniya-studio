@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Activity, BarChart3, CalendarDays, CloudUpload, Film, LayoutDashboard, LogOut, Menu, Play, Settings, Sparkles, Users, X } from "lucide-react";
+import { Activity, BarChart3, CalendarDays, CloudUpload, Film, LayoutDashboard, LifeBuoy, LogOut, Menu, Play, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
 import { api } from "@/lib/client";
 import { clsx } from "./ui";
 
@@ -18,13 +18,14 @@ const NAV = [
   { href: "/runs", label: "Runs", icon: Play },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings },
+  { href: "/support", label: "Support", icon: LifeBuoy },
 ];
 
 export default function Shell({ user, children }: { user: U; children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [path]);
-  const nav = user.role === "admin" ? [...NAV, { href: "/users", label: "Users", icon: Users }] : NAV;
+  const nav = user.role === "admin" ? [...NAV, { href: "/admin", label: "Admin", icon: ShieldCheck }] : NAV;
 
   const logout = async () => { await api("auth.logout"); location.href = "/login"; };
 

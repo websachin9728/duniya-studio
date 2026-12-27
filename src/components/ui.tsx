@@ -1,6 +1,6 @@
 "use client";
 import { AnimatePresence, animate, motion, useInView, useMotionValue, useTransform } from "motion/react";
-import { X, Loader2 } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, Loader2, X } from "lucide-react";
 import clsx from "clsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -204,5 +204,38 @@ export function Countdown({ to }: { to: string }) {
         </span>
       ))}
     </span>
+  );
+}
+
+/* password box with a show/hide eye */
+export function PasswordInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input {...props} type={show ? "text" : "password"} className={clsx("input pr-11", props.className)} />
+      <button type="button" tabIndex={-1} onClick={() => setShow(!show)} title={show ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[var(--color-muted)] hover:bg-white/10 hover:text-white">
+        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </div>
+  );
+}
+
+/* collapsible "how to get this" help */
+export function Guide({ title, children, open: start = false }: { title: string; children: ReactNode; open?: boolean }) {
+  const [open, setOpen] = useState(start);
+  return (
+    <div className="rounded-xl border border-amber-500/20 bg-amber-500/[.05]">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-amber-200">
+        <span>📘 {title}</span>
+        <motion.span animate={{ rotate: open ? 180 : 0 }}><ChevronDown className="size-4" /></motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+            <div className="guide space-y-2 px-4 pb-4 text-sm leading-relaxed text-zinc-300">{children}</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }

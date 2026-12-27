@@ -1,11 +1,10 @@
 import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
-import { row } from "./db";
+import { exec, row } from "./db";
 
 export const COOKIE = "ds_session";
-const MAX_AGE = 60 * 60 * 24 * 7; /* 7 days */
 
-export type User = { id: number; name: string; email: string; role: "admin" | "user" };
+export type User = { id: number; name: string; email: string; role: "admin" | "user"; avatar_url?: string | null; plan?: string };
 
 function secret() {
   const s = process.env.SESSION_SECRET || "";
@@ -13,9 +12,11 @@ function secret() {
   return new TextEncoder().encode(s);
 }
 
-export async function createSession(userId: number) {
-  const token = await new SignJWT({ uid: userId }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(`${MAX_AGE}s`).sign(secret());
-  (await cookies()).set(COOKIE, token, { httpOnly: true, sameSite: "lax", path: "/", maxAge: MAX_AGE, secure: process.env.NODE_ENV === "production" && process.env.COOKIE_SECURE === "1" });
+/* remember = stay logged in for 30 days; otherwise until the browser closes (max 1 day) */
+export async function createSession(userId: number, remember = true) {
+  const age = remember ? 60 * 60 * 24 * 30 : 60 * 60 * 24;
+  const token = await new SignJWT({ uid: userId }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(`${age}s`).sign(secret());
+  (await cookies()).set(COOKIE, token, { httpOnly: true, sameSite: "lax", path: "/", ...(remember ? { maxAge: age } : {}), secure: process.env.NODE_ENV === "production" && process.env.COOKIE_SECURE === "1" });
 }
 
 export async function destroySession() {
@@ -28,7 +29,9 @@ export async function currentUser(): Promise<User | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret());
-    return await row<User>("SELECT id, name, email, role FROM users WHERE id = ? AND is_active = 1", [Number(payload.uid)]);
+    const u = await row<User>("SELECT id, name, email, role, avatar_url, plan FROM users WHERE id = ? AND is_active = 1", [Number(payload.uid)]);
+    if (u) exec("UPDATE users SET last_seen_at = NOW() WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL 5 MINUTE)", [u.id]).catch(() => {});
+    return u;
   } catch {
     return null;
   }

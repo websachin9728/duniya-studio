@@ -4,7 +4,8 @@ import { exec, logActivity, row, rows } from "@/lib/db";
 import { createSession, currentUser, destroySession, type User } from "@/lib/auth";
 import { Google } from "@/lib/google";
 import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRuns, instagramAccount } from "@/lib/services";
-import { PLATFORMS, SETTING_DEFS, SLOTS, getSetting, platformOn, platforms, setSetting, signupOpen, type Platform } from "@/lib/settings";
+import { APP_DEFS, PLATFORMS, SETTING_DEFS, SLOTS, getSetting, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
+import { enabledProviders } from "@/lib/oauth";
 import { TXT_NAME, createVideo, driveRoot, isDate, nextSlot, schedule, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
@@ -46,11 +47,28 @@ async function liveInfo(uid: number, refresh = false) {
   return info;
 }
 
+/* catches the common copy-paste mistakes before they are saved */
+function checkFormat(k: string, v: string): string | null {
+  const rules: Record<string, [RegExp, string]> = {
+    google_client_id: [/^\d+-[\w]+\.apps\.googleusercontent\.com$/, "should end with .apps.googleusercontent.com"],
+    google_client_secret: [/^GOCSPX-[\w-]+$/, "should start with GOCSPX-"],
+    google_refresh_token: [/^1\/\/[\w-]+$/, "should start with 1//"],
+    drive_root_folder_id: [/^[\w-]{20,}$/, "paste the folder link or the ID after /folders/"],
+    fb_token: [/^EAA[\w]+$/, "should start with EAA (no spaces)"],
+    fb_page_id: [/^\d{6,}$/, "should be only digits"],
+    ig_user_id: [/^\d{6,}$/, "should be only digits"],
+    github_repo: [/^[\w.-]+\/[\w.-]+$/, "should look like owner/repo"],
+    github_token: [/^(github_pat_|ghp_)[\w]+$/, "should start with github_pat_ or ghp_"],
+  };
+  const r = rules[k];
+  return r && !r[0].test(v) ? r[1] : null;
+}
+
 /* ---------- actions that need no login ---------- */
 const PUBLIC: Record<string, (b: any, ip: string) => Promise<unknown>> = {
   async "auth.state"() {
     const hasUsers = Boolean(await row("SELECT id FROM users LIMIT 1"));
-    return { user: await currentUser(), has_users: hasUsers, signup_open: await signupOpen(hasUsers) };
+    return { user: await currentUser(), has_users: hasUsers, signup_open: await signupOpen(hasUsers), providers: await enabledProviders(), site_name: (await getSetting(0, "site_name")) || "Duniya Studio" };
   },
   async "auth.signup"(b) {
     const hasUsers = Boolean(await row("SELECT id FROM users LIMIT 1"));
@@ -61,20 +79,21 @@ const PUBLIC: Record<string, (b: any, ip: string) => Promise<unknown>> = {
     if (await row("SELECT id FROM users WHERE email = ?", [email])) fail("This email already has an account. Please log in.");
     const role = hasUsers ? "user" : "admin";
     const r = await exec("INSERT INTO users (name, email, password_hash, role, last_login_at) VALUES (?, ?, ?, ?, NOW())", [name, email, await bcrypt.hash(pw, 12), role]);
-    await createSession(r.insertId);
+    await createSession(r.insertId, b.remember !== false);
     await logActivity(r.insertId, "account", `Account created (${role})`);
     return {};
   },
   async "auth.login"(b, ip) {
     const tries = await row<{ c: number }>("SELECT COUNT(*) c FROM login_attempts WHERE ip = ? AND success = 0 AND created_at > NOW() - INTERVAL 15 MINUTE", [ip]);
     if (Number(tries?.c) >= 8) fail("Too many wrong attempts. Try again in 15 minutes.", 429);
-    const u = await row<{ id: number; password_hash: string; is_active: number }>("SELECT id, password_hash, is_active FROM users WHERE email = ?", [str(b, "email", 190).toLowerCase()]);
-    const ok = Boolean(u && (await bcrypt.compare(String(b.password || ""), u.password_hash)));
+    const u = await row<{ id: number; password_hash: string | null; provider: string; is_active: number }>("SELECT id, password_hash, provider, is_active FROM users WHERE email = ?", [str(b, "email", 190).toLowerCase()]);
+    if (u && !u.password_hash) fail(`This account uses ${u.provider === "github" ? "GitHub" : "Google"} login. Use that button.`);
+    const ok = Boolean(u && (await bcrypt.compare(String(b.password || ""), u.password_hash!)));
     await exec("INSERT INTO login_attempts (ip, success) VALUES (?, ?)", [ip, ok ? 1 : 0]);
     if (!ok || !u) fail("Wrong email or password");
     if (!u!.is_active) fail("This account is disabled");
     await exec("UPDATE users SET last_login_at = NOW() WHERE id = ?", [u!.id]);
-    await createSession(u!.id);
+    await createSession(u!.id, Boolean(b.remember));
     return {};
   },
   async "auth.logout"() { await destroySession(); return {}; },
@@ -237,12 +256,17 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { settings: out, platforms: await platforms(user.id), slots: SLOTS, user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
   },
   async "settings.save"({ user, body }) {
+    const clean: Record<string, string> = {};
     for (const [k, d] of Object.entries(SETTING_DEFS)) {
       if (!(k in body)) continue;
-      const v = String(body[k] ?? "").trim();
+      let v = String(body[k] ?? "").trim();
       if (d.secret && v.startsWith("••")) continue;
-      await setSetting(user.id, k, v);
+      if (k === "drive_root_folder_id") v = /folders\/([\w-]+)/.exec(v)?.[1] ?? v; /* a pasted folder link works too */
+      const err = v && checkFormat(k, v);
+      if (err) fail(`${d.label}: ${err}`);
+      clean[k] = v;
     }
+    for (const [k, v] of Object.entries(clean)) await setSetting(user.id, k, v);
     for (const p of Object.keys(PLATFORMS)) if (`enable_${p}` in body) await setSetting(user.id, `enable_${p}`, body[`enable_${p}`] ? "1" : "0");
     await setSetting(user.id, "_live_cache", "");
     await setSetting(user.id, "_google_access", "");
@@ -252,13 +276,14 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
   async "settings.test"({ user }) { return { live: await liveInfo(user.id, true) }; },
   async "settings.reveal"({ user, body }) {
     if (!SETTING_DEFS[str(body, "name", 60)]) fail("Unknown setting");
-    const u = await row<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
-    if (!(await bcrypt.compare(String(body.password || ""), u!.password_hash))) fail("Wrong password");
+    const u = await row<{ password_hash: string | null }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
+    if (!u!.password_hash) fail("Set a password first (Settings → Change password)");
+    if (!(await bcrypt.compare(String(body.password || ""), u!.password_hash!))) fail("Wrong password");
     return { value: await getSetting(user.id, str(body, "name", 60)) };
   },
   async "account.password"({ user, body }) {
-    const u = await row<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
-    if (!(await bcrypt.compare(String(body.current || ""), u!.password_hash))) fail("Current password is wrong");
+    const u = await row<{ password_hash: string | null }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
+    if (u!.password_hash && !(await bcrypt.compare(String(body.current || ""), u!.password_hash))) fail("Current password is wrong");
     if (String(body.new || "").length < 8) fail("New password must be at least 8 characters");
     await exec("UPDATE users SET password_hash = ? WHERE id = ?", [await bcrypt.hash(String(body.new), 12), user.id]);
     await logActivity(user.id, "account", "Password changed");
@@ -276,11 +301,83 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     return {};
   },
 
+  /* ---------- support ---------- */
+  async "support.list"({ user }) {
+    return {
+      messages: await rows("SELECT id, message, reply, status, created_at, replied_at FROM support_messages WHERE user_id = ? ORDER BY id DESC LIMIT 50", [user.id]),
+      chat: await rows("SELECT role, content FROM chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT 40", [user.id]).then((r) => r.reverse()),
+      ai: Boolean(await getSetting(0, "anthropic_api_key")) || Boolean(process.env.ANTHROPIC_API_KEY),
+    };
+  },
+  async "support.send"({ user, body }) {
+    const m = str(body, "message", 3000);
+    if (m.length < 5) fail("Write a bit more so the admin can help");
+    await exec("INSERT INTO support_messages (user_id, message) VALUES (?, ?)", [user.id, m]);
+    await logActivity(user.id, "support", "Sent a message to support");
+    return {};
+  },
+  async "chat.clear"({ user }) {
+    await exec("DELETE FROM chat_messages WHERE user_id = ?", [user.id]);
+    return {};
+  },
+
   /* ---------- admin ---------- */
+  async "admin.overview"({ user }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    const one = async (sql: string) => Number(Object.values((await row(sql)) || { n: 0 })[0] || 0);
+    return {
+      users: await one("SELECT COUNT(*) FROM users"),
+      new_7d: await one("SELECT COUNT(*) FROM users WHERE created_at > NOW() - INTERVAL 7 DAY"),
+      active_7d: await one("SELECT COUNT(*) FROM users WHERE last_seen_at > NOW() - INTERVAL 7 DAY"),
+      videos: await one("SELECT COUNT(*) FROM videos"),
+      posted: await one("SELECT COUNT(*) FROM videos WHERE status = 'posted'"),
+      failed: await one("SELECT COUNT(*) FROM videos WHERE status = 'failed'"),
+      open_support: await one("SELECT COUNT(*) FROM support_messages WHERE status = 'open'"),
+      signups: await rows("SELECT DATE(created_at) d, COUNT(*) n FROM users WHERE created_at > NOW() - INTERVAL 30 DAY GROUP BY d ORDER BY d"),
+      platforms: {
+        youtube: await one("SELECT COUNT(*) FROM videos WHERE yt_id IS NOT NULL"),
+        facebook: await one("SELECT COUNT(*) FROM videos WHERE fb_id IS NOT NULL"),
+        instagram: await one("SELECT COUNT(*) FROM videos WHERE ig_id IS NOT NULL"),
+      },
+    };
+  },
+  async "admin.support"({ user }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    return { messages: await rows("SELECT s.*, u.name, u.email FROM support_messages s JOIN users u ON u.id = s.user_id ORDER BY s.status = 'open' DESC, s.id DESC LIMIT 200") };
+  },
+  async "admin.reply"({ user, body }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    const reply = str(body, "reply", 3000);
+    await exec("UPDATE support_messages SET reply = IF(? = '', reply, ?), status = ?, replied_at = IF(? = '', replied_at, NOW()) WHERE id = ?", [reply, reply, body.close ? "closed" : reply ? "answered" : "open", reply, Number(body.id)]);
+    return {};
+  },
+  async "admin.settings"({ user }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    const out: Record<string, any> = {};
+    for (const [k, d] of Object.entries(APP_DEFS)) {
+      const v = await getSetting(0, k);
+      out[k] = { ...d, set: v !== "", value: d.secret ? (v ? "••••••••" + v.slice(-4) : "") : v };
+    }
+    return { settings: out };
+  },
+  async "admin.settings.save"({ user, body }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    for (const [k, d] of Object.entries(APP_DEFS)) {
+      if (!(k in body)) continue;
+      const v = String(body[k] ?? "").trim();
+      if (d.secret && v.startsWith("••")) continue;
+      if (k === "anthropic_api_key" && v && !v.startsWith("sk-ant-")) fail("Claude API key should start with sk-ant-");
+      if (k === "login_google_id" && v && !v.endsWith(".apps.googleusercontent.com")) fail("Google client ID should end with .apps.googleusercontent.com");
+      await setSetting(0, k, v);
+    }
+    return {};
+  },
   async "admin.users"({ user }) {
     if (user.role !== "admin") fail("Admins only", 403);
     return {
-      users: await rows(`SELECT u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.created_at,
+      users: await rows(`SELECT u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.created_at, u.last_seen_at, u.provider, u.plan, u.avatar_url,
+        (SELECT GROUP_CONCAT(REPLACE(s.name, 'enable_', '')) FROM settings s WHERE s.user_id = u.id AND s.name LIKE 'enable\\_%' AND s.value = '0') off_platforms,
+        (SELECT COUNT(*) FROM settings s WHERE s.user_id = u.id AND s.name IN ('google_refresh_token','fb_token') AND s.value <> '') connected,
         (SELECT COUNT(*) FROM videos v WHERE v.user_id = u.id) videos, (SELECT COUNT(*) FROM videos v WHERE v.user_id = u.id AND v.status = 'posted') posted
         FROM users u ORDER BY u.id`),
       signup_open: (await getSetting(0, "allow_signup")) !== "0",
@@ -292,6 +389,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (id === user.id) fail("You cannot change your own account here");
     if ("is_active" in body) await exec("UPDATE users SET is_active = ? WHERE id = ?", [body.is_active ? 1 : 0, id]);
     if (["admin", "user"].includes(body.role)) await exec("UPDATE users SET role = ? WHERE id = ?", [body.role, id]);
+    if (["free", "pro"].includes(body.plan)) await exec("UPDATE users SET plan = ? WHERE id = ?", [body.plan, id]);
     return {};
   },
   async "admin.signup"({ user, body }) {
