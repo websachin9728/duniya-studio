@@ -23,7 +23,7 @@ async function snapshot(uid: number) {
   const counts = await rows("SELECT status, COUNT(*) n FROM videos WHERE user_id = ? GROUP BY status", [uid]);
   const problems = await rows("SELECT post_date, folder_name, status, fails, error, has_thumbnail, yt_id IS NOT NULL yt, fb_id IS NOT NULL fb FROM videos WHERE user_id = ? AND (fails > 0 OR status IN ('draft','failed','uploading')) ORDER BY post_date LIMIT 15", [uid]);
   const errors = await rows("SELECT message, created_at FROM activity WHERE user_id = ? AND type = 'error' ORDER BY id DESC LIMIT 8", [uid]);
-  return JSON.stringify({ keys_filled: keys, platforms_on: await platforms(uid), connection_checks: live.checks ?? "not checked yet", videos_by_status: counts, videos_with_problems: problems, recent_errors: errors, next_slot_utc: nextSlot(), now_utc: new Date().toISOString() });
+  return JSON.stringify({ keys_filled: keys, platforms_on: await platforms(uid), connection_checks: live.checks ?? "not checked yet", videos_by_status: counts, videos_with_problems: problems, recent_errors: errors, next_slot_utc: await nextSlot(uid), now_utc: new Date().toISOString() });
 }
 
 export async function POST(req: NextRequest) {

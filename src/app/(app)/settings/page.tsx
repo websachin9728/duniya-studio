@@ -1,11 +1,12 @@
 "use client";
 import { motion } from "motion/react";
-import { CheckCircle2, Eye, KeyRound, Lock, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Eye, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, useApi } from "@/lib/client";
 import { AsyncButton, Card, Modal, PLATFORM_UI, PageHeader, PasswordInput, Skeleton, Toggle, clsx, type PlatformKey } from "@/components/ui";
 import { SETUP_GUIDES } from "@/components/guides";
+import { CATEGORIES } from "@/components/formats";
 
 /* same checks as the server, shown while typing */
 const RULES: Record<string, [RegExp, string]> = {
@@ -29,6 +30,13 @@ export default function SettingsPage() {
   const [reveal, setReveal] = useState<string | null>(null);
 
   useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("google")) toast.success(q.get("google") === "ok-synced" ? "Google reconnected and copied to GitHub" : "Google reconnected");
+    if (q.get("error")) toast.error(q.get("error")!);
+    if (q.toString()) window.history.replaceState(null, "", "/settings");
+  }, []);
+
+  useEffect(() => {
     if (!data) return;
     setVals(Object.fromEntries(Object.entries(data.settings).map(([k, v]: any) => [k, v.value])));
     setOn(Object.fromEntries(Object.entries(data.platforms).map(([k, v]: any) => [k, v.on])));
@@ -39,8 +47,9 @@ export default function SettingsPage() {
   const dirty = Object.entries(data.settings).some(([k, v]: any) => vals[k] !== v.value) || Object.entries(data.platforms).some(([k, v]: any) => on[k] !== v.on);
   const save = async () => {
     try {
-      await api("settings.save", { ...vals, ...Object.fromEntries(Object.entries(on).map(([k, v]) => [`enable_${k}`, v])) });
-      toast.success("Saved (secrets are stored encrypted)");
+      const r = await api("settings.save", { ...vals, ...Object.fromEntries(Object.entries(on).map(([k, v]) => [`enable_${k}`, v])) });
+      toast.success(data.github ? "Saved and copied to GitHub" : "Saved (secrets are stored encrypted)");
+      if (r.warning) toast.warning(r.warning);
       await reload();
     } catch (e: any) { toast.error(e.message); }
   };
@@ -81,11 +90,25 @@ export default function SettingsPage() {
         {on.instagram && <p className="mt-3 text-xs text-amber-300/80">Instagram needs an Instagram Business/Creator account linked to your Facebook Page, and the token needs instagram_basic + instagram_content_publish.</p>}
       </Card>
 
+      <PostingCard initial={data.posting} />
+
       <div className="grid gap-6 lg:grid-cols-2">
         {[...groups.entries()].map(([g, fields], gi) => (
           <Card key={g} delay={0.05 * gi}>
             <h3 className="mb-4 flex items-center gap-2 font-semibold"><KeyRound className="size-4 text-amber-400" />{g}</h3>
             {SETUP_GUIDES[g] && <div className="mb-5">{SETUP_GUIDES[g]}</div>}
+            {g.startsWith("Google") && data.settings.google_client_id?.set && (
+              <div className="mb-5 flex items-center gap-3 rounded-xl bg-white/[.04] p-3 text-xs text-[var(--color-muted)]">
+                <a href="/api/google/connect" className="btn btn-ghost shrink-0 py-1.5 text-xs"><RefreshCw className="size-3.5" /> Reconnect Google</a>
+                Log in to Google again: fills the refresh token for you and allows playlists.
+              </div>
+            )}
+            {g.startsWith("GitHub") && data.github && (
+              <div className="mb-5 flex items-center gap-3 rounded-xl bg-white/[.04] p-3 text-xs text-[var(--color-muted)]">
+                <AsyncButton className="btn btn-ghost shrink-0 py-1.5 text-xs" onClick={async () => { try { const r = await api("github.sync"); toast.success(`${r.synced} keys copied to GitHub`); } catch (e: any) { toast.error(e.message); } }}><GitBranch className="size-3.5" /> Copy keys to GitHub</AsyncButton>
+                Done on every Save too.
+              </div>
+            )}
             <div className="space-y-4">
               {fields.map(([k, d]) => (
                 <div key={k}>
@@ -105,6 +128,71 @@ export default function SettingsPage() {
 
       <RevealModal name={reveal} label={reveal ? data.settings[reveal].label : ""} onClose={() => setReveal(null)} />
     </>
+  );
+}
+
+const HOURS = Array.from({ length: 14 }, (_, i) => `${String(9 + i).padStart(2, "0")}:00`);
+const label12 = (hm: string) => { const h = Number(hm.slice(0, 2)); return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`; };
+
+/* When and how videos go out. Saved here and on the Drive folder, where the poster reads it on every run. */
+function PostingCard({ initial }: { initial: any }) {
+  const [f, setF] = useState(initial);
+  const { data: pl } = useApi("yt.playlists");
+  useEffect(() => setF(initial), [initial]);
+  const slots: string[] = f.slots.split(",").filter(Boolean);
+  const toggle = (h: string) => setF({ ...f, slots: (slots.includes(h) ? slots.filter((s) => s !== h) : [...slots, h]).sort().join(",") });
+  const dirty = JSON.stringify(f) !== JSON.stringify(initial);
+  return (
+    <Card className="mb-6">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 font-semibold"><Clock className="size-4 text-amber-400" />Posting</h3>
+          <p className="mt-1 text-sm text-[var(--color-muted)]">One video goes out at each time you pick (IST). The poster reads this on every run, no code change needed.</p>
+        </div>
+        <AsyncButton className="btn btn-primary" disabled={!dirty || !slots.length} onClick={async () => {
+          try { const r = await api("posting.save", f); toast.success("Posting settings saved"); if (r.warning) toast.warning(r.warning); }
+          catch (e: any) { toast.error(e.message); }
+        }}><Save className="size-4" /> Save posting</AsyncButton>
+      </div>
+      <label className="lbl">Posting times · {slots.length} a day</label>
+      <div className="flex flex-wrap gap-2">
+        {HOURS.map((h) => (
+          <motion.button key={h} whileTap={{ scale: 0.92 }} onClick={() => toggle(h)}
+            className={clsx("rounded-xl border px-3 py-1.5 text-sm tabular-nums transition-colors", slots.includes(h) ? "border-amber-400/50 bg-amber-400/15 text-amber-200" : "border-white/10 text-[var(--color-muted)] hover:border-white/25 hover:text-white")}>
+            {label12(h)}
+          </motion.button>
+        ))}
+      </div>
+      <div className="mt-5 grid gap-4 md:grid-cols-4">
+        <div>
+          <label className="lbl">YouTube visibility</label>
+          <select className="input" value={f.yt_privacy} onChange={(e) => setF({ ...f, yt_privacy: e.target.value })}>
+            <option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option>
+          </select>
+        </div>
+        <div>
+          <label className="lbl">YouTube category</label>
+          <select className="input" value={f.yt_category} onChange={(e) => setF({ ...f, yt_category: e.target.value })}>
+            {CATEGORIES.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="lbl flex items-center gap-1.5"><ListVideo className="size-3.5" /> Default playlist</label>
+          <input className="input" list="yt-playlists" placeholder="None" value={f.yt_playlist} onChange={(e) => setF({ ...f, yt_playlist: e.target.value })} />
+          <datalist id="yt-playlists">{(pl?.playlists || []).map((p: any) => <option key={p.id} value={p.title}>{p.count} videos</option>)}</datalist>
+          <p className="mt-1 text-[11px] text-[var(--color-muted)]">{pl?.error === "reconnect" ? <span className="text-amber-300">Press “Reconnect Google” below once to allow playlists</span> : "A new name creates the playlist"}</p>
+        </div>
+        <div>
+          <label className="lbl">Facebook format</label>
+          <select className="input" value={f.fb_format} onChange={(e) => setF({ ...f, fb_format: e.target.value })}>
+            <option value="auto">Auto: vertical ≤ 90 s → Reel</option><option value="reel">Always Reel</option><option value="video">Always video</option>
+          </select>
+        </div>
+      </div>
+      <p className="mt-4 rounded-xl bg-white/[.04] p-3 text-xs leading-relaxed text-[var(--color-muted)]">
+        <b className="text-white">YouTube Short or video?</b> YouTube decides by itself: a <b className="text-white">vertical (9:16)</b> video up to <b className="text-white">3 minutes</b> becomes a Short, a landscape (16:9) video is always a normal video. Each video&apos;s format is shown on the Videos page.
+      </p>
+    </Card>
   );
 }
 

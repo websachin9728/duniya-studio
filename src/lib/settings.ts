@@ -21,7 +21,7 @@ export const SETTING_DEFS: Record<string, { label: string; secret: boolean; help
   fb_page_id: { label: "Facebook Page ID", secret: false, help: "Business settings → Pages", group: "Meta (Facebook + Instagram)" },
   ig_user_id: { label: "Instagram account ID", secret: false, help: "Found automatically from the Page when Instagram is linked", group: "Meta (Facebook + Instagram)" },
   github_repo: { label: "Repository", secret: false, help: "owner/name, e.g. websachin9728/duniya-diaries-autopost", group: "GitHub runner" },
-  github_token: { label: "Access token", secret: true, help: "Fine-grained token for that repo: Actions read & write. Enables run history and Post now", group: "GitHub runner" },
+  github_token: { label: "Access token", secret: true, help: "Fine-grained token for that repo: Actions, Secrets and Variables read & write", group: "GitHub runner" },
 };
 
 /* app-wide settings (user 0), managed by the admin */
@@ -33,6 +33,18 @@ export const APP_DEFS: Record<string, { label: string; secret: boolean; help: st
   login_github_id: { label: "GitHub client ID", secret: false, help: "GitHub → Settings → Developer settings → OAuth Apps", group: "Login with GitHub" },
   login_github_secret: { label: "GitHub client secret", secret: true, help: "Same OAuth App → Generate a new client secret", group: "Login with GitHub" },
 };
+
+/* posting options; copied to the Drive root folder (cfg_* markers) for the GitHub poster */
+export const POSTING_DEFAULTS = { slots: SLOTS.join(","), yt_privacy: "public", yt_category: "22", yt_playlist: "", fb_format: "auto" };
+export type Posting = typeof POSTING_DEFAULTS;
+export async function getPosting(userId: number): Promise<Posting> {
+  const out = { ...POSTING_DEFAULTS };
+  for (const k of Object.keys(out) as (keyof Posting)[]) out[k] = (await getSetting(userId, `post_${k}`)) || out[k];
+  return out;
+}
+export async function getSlots(userId: number) {
+  return (await getPosting(userId)).slots.split(",").filter(Boolean).sort();
+}
 
 export async function getSetting(userId: number, name: string): Promise<string> {
   const r = await row<{ value: string | null }>("SELECT value FROM settings WHERE user_id = ? AND name = ?", [userId, name]);

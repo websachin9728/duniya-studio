@@ -29,11 +29,11 @@ export const SETUP_GUIDES: Record<string, React.ReactNode> = {
     </Guide>
   ),
   "GitHub runner": (
-    <Guide title="Optional: show run history and the Post now button">
+    <Guide title="Optional: post with the computer off, run history, keys sync">
       <ol>
         <li>Repository: the GitHub repo that does the posting, written as <code>owner/name</code>.</li>
-        <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">GitHub → Fine-grained token</a> → pick only that repository → permission <b>Actions: Read and write</b> → Generate. It starts with <code>github_pat_</code>.</li>
-        <li>Posting works without this; it only adds the Runs page features.</li>
+        <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">GitHub → Fine-grained token</a> → pick only that repository → permissions <b>Actions</b>, <b>Secrets</b> and <b>Variables</b>: <b>Read and write</b> → Generate. It starts with <code>github_pat_</code>.</li>
+        <li>With it, <b>Post now</b> runs on GitHub (your computer can be off), and every key you save here is copied to GitHub automatically. Without it, Post now runs on this computer.</li>
       </ol>
     </Guide>
   ),

@@ -3,7 +3,7 @@ import { getSetting, setSetting } from "./settings";
 const DRIVE = "https://www.googleapis.com/drive/v3";
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
 
-export type DriveFile = { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string; appProperties?: Record<string, string> };
+export type DriveFile = { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string; appProperties?: Record<string, string>; videoMediaMetadata?: { width?: number; height?: number; durationMillis?: string } };
 
 export async function jsonFetch<T = any>(url: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(url, { ...init, cache: "no-store" });
@@ -51,7 +51,7 @@ export class Google {
     let page = "";
     do {
       const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-      const j = await jsonFetch(`${DRIVE}/files?q=${q}&orderBy=name&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,appProperties,modifiedTime)${page ? `&pageToken=${page}` : ""}`, { headers: await this.h() });
+      const j = await jsonFetch(`${DRIVE}/files?q=${q}&orderBy=name&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,appProperties,modifiedTime,videoMediaMetadata)${page ? `&pageToken=${page}` : ""}`, { headers: await this.h() });
       files.push(...j.files);
       page = j.nextPageToken || "";
     } while (page);
@@ -78,7 +78,26 @@ export class Google {
   async parents(id: string): Promise<string[]> {
     return (await jsonFetch(`${DRIVE}/files/${id}?fields=parents`, { headers: await this.h() })).parents ?? [];
   }
-  async setProps(id: string, appProperties: Record<string, string>) {
+  async props(id: string): Promise<Record<string, string>> {
+    return (await jsonFetch(`${DRIVE}/files/${id}?fields=appProperties`, { headers: await this.h() })).appProperties ?? {};
+  }
+  /* true when the login allows creating playlists (full youtube scope) */
+  async canManagePlaylists() {
+    const j = await jsonFetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${await this.accessToken()}`);
+    return String(j.scope || "").split(" ").includes("https://www.googleapis.com/auth/youtube");
+  }
+  /* the channel's playlists (needs the full youtube scope: Settings -> Reconnect Google) */
+  async playlists(): Promise<{ id: string; title: string; count: number }[]> {
+    const out: { id: string; title: string; count: number }[] = [];
+    let page = "";
+    do {
+      const j = await jsonFetch(`https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=50${page ? `&pageToken=${page}` : ""}`, { headers: await this.h() });
+      for (const p of j.items ?? []) out.push({ id: p.id, title: p.snippet.title, count: p.contentDetails?.itemCount ?? 0 });
+      page = j.nextPageToken || "";
+    } while (page);
+    return out;
+  }
+  async setProps(id: string, appProperties: Record<string, string | null>) {
     await jsonFetch(`${DRIVE}/files/${id}`, { method: "PATCH", headers: await this.h({ "Content-Type": "application/json" }), body: JSON.stringify({ appProperties }) });
   }
   async downloadText(id: string): Promise<string> {

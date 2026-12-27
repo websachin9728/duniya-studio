@@ -58,6 +58,33 @@ export async function githubRuns(userId: number) {
   const j = await github(userId, "GET", "/actions/runs?per_page=20");
   return (j.workflow_runs ?? []).map((r: any) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion, created: r.created_at, updated: r.updated_at, url: r.html_url, title: r.display_title || r.name }));
 }
-export async function githubDispatch(userId: number, dryRun: boolean) {
-  await github(userId, "POST", "/actions/workflows/post.yml/dispatches", { ref: "main", inputs: { dry_run: dryRun ? "true" : "false" } });
+export async function githubDispatch(userId: number, dryRun: boolean, folder = "") {
+  await github(userId, "POST", "/actions/workflows/post.yml/dispatches", { ref: "main", inputs: { dry_run: dryRun ? "true" : "false", folder } });
+}
+
+/* Copies the keys from Settings to the GitHub repo (secrets + variables), so the poster always uses the same ones.
+   The token needs Secrets and Variables: read & write. */
+export async function githubSyncKeys(userId: number) {
+  const sodium = (await import("libsodium-wrappers")).default;
+  await sodium.ready;
+  const { key, key_id } = await github(userId, "GET", "/actions/secrets/public-key");
+  const secrets: Record<string, string> = {
+    GOOGLE_CLIENT_ID: "google_client_id", GOOGLE_CLIENT_SECRET: "google_client_secret", GOOGLE_REFRESH_TOKEN: "google_refresh_token", FB_TOKEN: "fb_token",
+  };
+  let n = 0;
+  for (const [name, setting] of Object.entries(secrets)) {
+    const value = await getSetting(userId, setting);
+    if (!value) continue;
+    const sealed = sodium.crypto_box_seal(sodium.from_string(value), sodium.from_base64(key, sodium.base64_variants.ORIGINAL));
+    await github(userId, "PUT", `/actions/secrets/${name}`, { encrypted_value: sodium.to_base64(sealed, sodium.base64_variants.ORIGINAL), key_id });
+    n++;
+  }
+  for (const [name, setting] of Object.entries({ DRIVE_ROOT_FOLDER_ID: "drive_root_folder_id", FB_PAGE_ID: "fb_page_id" })) {
+    const value = await getSetting(userId, setting);
+    if (!value) continue;
+    try { await github(userId, "PATCH", `/actions/variables/${name}`, { name, value }); }
+    catch { await github(userId, "POST", "/actions/variables", { name, value }); }
+    n++;
+  }
+  return n;
 }

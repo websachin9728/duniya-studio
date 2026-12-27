@@ -3,10 +3,11 @@ import bcrypt from "bcryptjs";
 import { exec, logActivity, row, rows } from "@/lib/db";
 import { createSession, currentUser, destroySession, type User } from "@/lib/auth";
 import { Google } from "@/lib/google";
-import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRuns, instagramAccount } from "@/lib/services";
-import { APP_DEFS, PLATFORMS, SETTING_DEFS, SLOTS, getSetting, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
+import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRuns, githubSyncKeys, instagramAccount } from "@/lib/services";
+import { postNow } from "@/lib/runner";
+import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, getSlots, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
 import { enabledProviders } from "@/lib/oauth";
-import { TXT_NAME, createVideo, driveRoot, isDate, nextSlot, schedule, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
+import { TXT_NAME, createVideo, driveRoot, isDate, nextSlot, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
@@ -18,8 +19,15 @@ const fail = (msg: string, status = 400): never => { throw new ApiError(msg, sta
 const str = (b: any, k: string, max = 5000) => String(b?.[k] ?? "").trim().slice(0, max);
 
 /* ---------- helpers ---------- */
+/* after a settings change: settings onto Drive for the poster, keys onto GitHub. Returns a warning, if any. */
+async function afterSettings(uid: number, keys = true) {
+  const warn: string[] = [];
+  try { await pushConfig(uid); } catch (e: any) { warn.push(`Drive: ${e.message}`); }
+  if (keys && (await githubReady(uid))) { try { await githubSyncKeys(uid); } catch (e: any) { warn.push(`GitHub sync: ${e.message}`); } }
+  return warn.join(" · ");
+}
 async function counts(uid: number) {
-  const c: Record<string, number> = { draft: 0, uploading: 0, ready: 0, posted: 0, failed: 0 };
+  const c: Record<string, number> = { draft: 0, uploading: 0, ready: 0, posting: 0, posted: 0, failed: 0 };
   for (const r of await rows<{ status: string; n: number }>("SELECT status, COUNT(*) n FROM videos WHERE user_id = ? GROUP BY status", [uid])) c[r.status] = Number(r.n);
   return c;
 }
@@ -112,7 +120,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     const today = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = CURDATE()", [uid]);
     const week = await rows<{ d: string; n: number }>("SELECT DATE(posted_at) d, COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND posted_at > NOW() - INTERVAL 14 DAY GROUP BY d ORDER BY d", [uid]);
     return {
-      counts: await counts(uid), today: Number(today?.n || 0), week, next_slot: nextSlot(), slots: SLOTS,
+      counts: await counts(uid), today: Number(today?.n || 0), week, next_slot: await nextSlot(uid), slots: await getSlots(uid),
       schedule: (await schedule(uid)).slice(0, 10),
       activity: await rows("SELECT type, message, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 12", [uid]),
       live: configured ? await liveInfo(uid, Boolean(body.refresh)) : null,
@@ -122,7 +130,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   async sync({ user }) {
     const r = await syncFromDrive(user.id);
-    await logActivity(user.id, "sync", `Synced with Drive: ${r.total} videos (${r.added} new)`);
+    if (r.added || r.removed) await logActivity(user.id, "sync", `Synced with Drive: ${r.total} videos (${r.added} new, ${r.removed} removed)`);
     return r;
   },
 
@@ -136,7 +144,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     const list = await rows<Video & { eta?: string | null }>(`SELECT * FROM videos WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 500`, p);
     const eta = new Map((await schedule(user.id, 60)).map((x) => [x.id, x.at]));
     for (const v of list) v.eta = eta.get(v.id) ?? null;
-    return { videos: list, counts: await counts(user.id), platforms: await platforms(user.id) };
+    return { videos: list, counts: await counts(user.id), platforms: await platforms(user.id), posting: await getPosting(user.id), github: await githubReady(user.id) };
   },
 
   async "videos.create"({ user, body }) {
@@ -162,6 +170,9 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       await g.move(v.drive_folder_id!, from, await g.folder(date, await driveRoot(user.id)));
     }
     await exec("UPDATE videos SET title = ?, description = ?, post_date = ?, position = ?, folder_name = ? WHERE id = ?", [title, body2, date, pos, name, v.id]);
+    if (["playlist", "yt_privacy", "fb_format", "skip"].some((k) => k in body)) {
+      await setVideoOptions(user.id, v, { playlist: body.playlist, yt_privacy: body.yt_privacy, fb_format: body.fb_format, skip: Array.isArray(body.skip) ? body.skip : undefined });
+    }
     await logActivity(user.id, "edited", `Edited: ${title}`, v.id);
     return { video: await videoFor(user.id, v.id) };
   },
@@ -173,6 +184,15 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     await exec("DELETE FROM upload_sessions WHERE video_id = ?", [v.id]);
     await logActivity(user.id, "deleted", `Deleted: ${v.title}`);
     return {};
+  },
+
+  async "videos.postnow"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.id));
+    if (v.status === "posted") fail("Already posted");
+    if (v.status === "posting") fail("It is being posted right now");
+    if (v.status !== "ready" && v.status !== "failed") fail("Upload the video and its description first");
+    if (v.status === "failed") await new Google(user.id).setProps(v.drive_folder_id!, { fails: "0" });
+    return { via: await postNow(user.id, v) };
   },
 
   async "videos.retry"({ user, body }) {
@@ -205,7 +225,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   async schedule({ user }) {
     return {
-      slots: SLOTS, schedule: await schedule(user.id, 45),
+      slots: await getSlots(user.id), schedule: await schedule(user.id, 45),
       days: await rows("SELECT post_date d, COUNT(*) n, SUM(status = 'posted') posted, SUM(status = 'ready') ready, SUM(status IN ('draft','uploading')) pending FROM videos WHERE user_id = ? GROUP BY post_date", [user.id]),
     };
   },
@@ -253,7 +273,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       const v = await getSetting(user.id, k);
       out[k] = { ...d, set: v !== "", value: d.secret ? (v ? "••••••••" + v.slice(-4) : "") : v };
     }
-    return { settings: out, platforms: await platforms(user.id), slots: SLOTS, user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
+    return { settings: out, platforms: await platforms(user.id), slots: await getSlots(user.id), posting: await getPosting(user.id), github: await githubReady(user.id), user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
   },
   async "settings.save"({ user, body }) {
     const clean: Record<string, string> = {};
@@ -271,7 +291,32 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     await setSetting(user.id, "_live_cache", "");
     await setSetting(user.id, "_google_access", "");
     await logActivity(user.id, "settings", "Settings updated");
-    return {};
+    return { warning: await afterSettings(user.id) };
+  },
+  async "posting.save"({ user, body }) {
+    const slots = [...new Set(String(body.slots ?? "").split(",").map((s) => s.trim()).filter((s) => /^(09|1\d|2[0-2]):00$/.test(s)))].sort();
+    if (!slots.length) fail("Pick at least one posting time");
+    const v: Record<string, string> = {
+      slots: slots.join(","),
+      yt_privacy: ["public", "unlisted", "private"].includes(body.yt_privacy) ? body.yt_privacy : POSTING_DEFAULTS.yt_privacy,
+      yt_category: /^\d{1,3}$/.test(String(body.yt_category)) ? String(body.yt_category) : POSTING_DEFAULTS.yt_category,
+      yt_playlist: str(body, "yt_playlist", 100),
+      fb_format: ["auto", "reel", "video"].includes(body.fb_format) ? body.fb_format : POSTING_DEFAULTS.fb_format,
+    };
+    for (const [k, x] of Object.entries(v)) await setSetting(user.id, `post_${k}`, x);
+    await logActivity(user.id, "settings", `Posting settings saved (times ${v.slots})`);
+    return { warning: await afterSettings(user.id, false) };
+  },
+  async "yt.playlists"({ user }) {
+    try {
+      const g = new Google(user.id);
+      const [list, can] = await Promise.all([g.playlists(), g.canManagePlaylists()]);
+      return { playlists: list, error: can ? undefined : "reconnect" };
+    }
+    catch (e: any) { return { playlists: [], error: /insufficient|scope|403/i.test(e.message) ? "reconnect" : e.message }; }
+  },
+  async "github.sync"({ user }) {
+    return { synced: await githubSyncKeys(user.id) };
   },
   async "settings.test"({ user }) { return { live: await liveInfo(user.id, true) }; },
   async "settings.reveal"({ user, body }) {

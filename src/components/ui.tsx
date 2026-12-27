@@ -81,6 +81,7 @@ const STATUS: Record<string, { label: string; cls: string; dot: string }> = {
   draft: { label: "Needs video", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25", dot: "bg-zinc-400" },
   uploading: { label: "Uploading", cls: "bg-sky-500/15 text-sky-300 border-sky-500/25", dot: "bg-sky-400" },
   ready: { label: "Ready", cls: "bg-amber-500/15 text-amber-300 border-amber-500/25", dot: "bg-amber-400" },
+  posting: { label: "Posting now", cls: "bg-violet-500/15 text-violet-300 border-violet-500/25", dot: "bg-violet-400" },
   posted: { label: "Posted", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25", dot: "bg-emerald-400" },
   failed: { label: "Failed", cls: "bg-red-500/15 text-red-300 border-red-500/25", dot: "bg-red-400" },
 };
@@ -88,7 +89,7 @@ export function StatusBadge({ status }: { status: string }) {
   const s = STATUS[status] ?? STATUS.draft;
   return (
     <span className={clsx("inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium", s.cls)}>
-      <span className={clsx("size-1.5 rounded-full", s.dot, status === "uploading" && "pulse-dot")} />
+      <span className={clsx("size-1.5 rounded-full", s.dot, (status === "uploading" || status === "posting") && "pulse-dot")} />
       {s.label}
     </span>
   );
