@@ -1,0 +1,167 @@
+import { exec, logActivity, row, rows } from "./db";
+import { FOLDER_MIME, Google, type DriveFile } from "./google";
+import { SLOTS, getSetting, setSetting } from "./settings";
+
+export const TXT_NAME = "Description_Hashtags.txt";
+export type Status = "draft" | "uploading" | "ready" | "posted" | "failed";
+export type Video = {
+  id: number; user_id: number; post_date: string; position: number; folder_name: string; title: string; description: string | null;
+  status: Status; drive_folder_id: string | null; video_name: string | null; video_size: number | null; has_thumbnail: number;
+  yt_id: string | null; fb_id: string | null; ig_id: string | null; fails: number; error: string | null; posted_at: string | null; updated_at: string; created_at: string;
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const isDate = (s: string) => DATE_RE.test(s);
+
+export function slug(s: string) {
+  return s.replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 60).replace(/^_+|_+$/g, "") || "Video";
+}
+export const folderName = (position: number, label: string) => `${String(position).padStart(2, "0")}_${slug(label)}`;
+export const titleFromFolder = (name: string) => name.replace(/^\d+[\s._-]+/, "").replace(/_/g, " ").trim();
+
+/* The poster uses line 1 as the title and the whole file as the description. */
+export function txtBody(title: string, description: string) {
+  title = title.trim();
+  description = description.trim();
+  if (!description) return title;
+  return description.startsWith(title) ? description : `${title}\n\n${description}`;
+}
+export function splitTxt(text: string): [string, string] {
+  const t = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
+  return [t.split("\n")[0].trim(), t];
+}
+
+export async function driveRoot(userId: number) {
+  const root = await getSetting(userId, "drive_root_folder_id");
+  if (!root) throw new Error("Drive folder ID not set (Settings)");
+  return root;
+}
+
+/* Brings the videos table in line with Drive (the source of truth the poster uses). */
+export async function syncFromDrive(userId: number) {
+  const g = new Google(userId);
+  const root = await driveRoot(userId);
+  const rootItems = await g.list(root);
+  const uploadedId = rootItems.find((f) => f.mimeType === FOLDER_MIME && f.name === "Uploaded")?.id ?? (await g.createFolder("Uploaded", root));
+  const existing = new Map<string, Video>();
+  for (const v of await rows<Video>("SELECT * FROM videos WHERE user_id = ?", [userId])) if (v.drive_folder_id) existing.set(v.drive_folder_id, v);
+  const uploading = new Set((await rows<{ video_id: number }>("SELECT DISTINCT video_id FROM upload_sessions WHERE user_id = ? AND status = 'open' AND updated_at > NOW() - INTERVAL 1 DAY", [userId])).map((r) => r.video_id));
+  const seen = new Set<string>();
+  let added = 0;
+
+  const handle = async (item: DriveFile, date: string, posted: boolean) => {
+    seen.add(item.id);
+    const p = item.appProperties ?? {};
+    const old = existing.get(item.id);
+    const files = await g.list(item.id);
+    const video = files.find((f) => f.mimeType.startsWith("video/") && Number(f.size || 0) > 0);
+    const txt = files.find((f) => /\.txt$/i.test(f.name));
+    const thumb = files.some((f) => /^image\/(jpeg|png)$/.test(f.mimeType));
+    let title = old?.title ?? "";
+    let desc = old?.description ?? "";
+    if (!old && txt) [title, desc] = splitTxt(await g.downloadText(txt.id));
+    if (!title) title = titleFromFolder(item.name);
+    const fails = Number(p.fails || 0);
+    const status: Status = posted ? "posted" : fails >= 3 ? "failed" : video && txt ? "ready" : old && uploading.has(old.id) ? "uploading" : "draft";
+    const pos = Number(/^(\d+)/.exec(item.name)?.[1] || 1);
+    const vName = video?.name ?? old?.video_name ?? null;
+    const vSize = video ? Number(video.size) : posted ? old?.video_size ?? null : null;
+    const ids = [p.yt_id ?? null, p.fb_id ?? null, p.ig_id ?? null];
+    if (old) {
+      await exec(
+        `UPDATE videos SET post_date = ?, position = ?, folder_name = ?, status = ?, video_name = ?, video_size = ?, has_thumbnail = ?, yt_id = ?, fb_id = ?, ig_id = ?, fails = ?, error = ?,
+         posted_at = IF(? = 'posted', COALESCE(posted_at, NOW()), NULL) WHERE id = ?`,
+        [date, pos, item.name, status, vName, vSize, thumb ? 1 : 0, ...ids, fails, fails ? p.last_error ?? null : null, status, old.id],
+      );
+      if (old.status !== status && status === "posted") await logActivity(userId, "posted", `Posted: ${title}`, old.id);
+      if (old.status !== status && status === "failed") await logActivity(userId, "error", `Failed 3 times: ${title}`, old.id);
+      if (fails > old.fails && p.last_error) await logActivity(userId, "error", `Post failed (try ${fails}): ${p.last_error}`, old.id);
+    } else {
+      await exec(
+        `INSERT INTO videos (user_id, post_date, position, folder_name, title, description, status, drive_folder_id, video_name, video_size, has_thumbnail, yt_id, fb_id, ig_id, fails, posted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'posted', NOW(), NULL))`,
+        [userId, date, pos, item.name, title.slice(0, 300), desc, status, item.id, vName, vSize, thumb ? 1 : 0, ...ids, fails, status],
+      );
+      added++;
+    }
+  };
+
+  for (const day of rootItems) {
+    if (day.mimeType !== FOLDER_MIME || !isDate(day.name)) continue;
+    for (const item of await g.list(day.id)) if (item.mimeType === FOLDER_MIME) await handle(item, day.name, false);
+  }
+  for (const item of await g.list(uploadedId)) {
+    if (item.mimeType !== FOLDER_MIME) continue;
+    await handle(item, existing.get(item.id)?.post_date ?? (item.modifiedTime || new Date().toISOString()).slice(0, 10), true);
+  }
+  let removed = 0;
+  for (const [fid, v] of existing) if (!seen.has(fid)) { await exec("DELETE FROM videos WHERE id = ?", [v.id]); removed++; }
+  await setSetting(userId, "_last_sync", String(Math.floor(Date.now() / 1000)));
+  return { added, removed, total: seen.size };
+}
+
+/* IST helpers (the server may run in any timezone) */
+const IST = 5.5 * 3600e3;
+export const istDate = (t = Date.now()) => new Date(t + IST).toISOString().slice(0, 10);
+const istTs = (date: string, hm: string) => Date.parse(`${date}T${hm}:00+05:30`);
+const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400e3).toISOString().slice(0, 10);
+
+/* When each waiting video goes out: one per slot, oldest day first, never before its date. */
+export async function schedule(userId: number, days = 30) {
+  const queue = await rows<Pick<Video, "id" | "post_date" | "position" | "title" | "status">>(
+    "SELECT id, post_date, position, title, status FROM videos WHERE user_id = ? AND status IN ('draft','uploading','ready') ORDER BY post_date, position, id",
+    [userId],
+  );
+  const out: { id: number; at: string; title: string; status: Status; date: string }[] = [];
+  const now = Date.now();
+  const today = istDate();
+  for (let d = 0; d < days && queue.length; d++) {
+    const date = addDays(today, d);
+    for (const slot of SLOTS) {
+      const ts = istTs(date, slot);
+      if (ts <= now) continue;
+      const i = queue.findIndex((v) => v.post_date <= date);
+      if (i === -1 || queue[i].post_date > date) continue;
+      const [v] = queue.splice(i, 1);
+      out.push({ id: v.id, at: new Date(ts).toISOString(), title: v.title, status: v.status, date: v.post_date });
+    }
+  }
+  return out;
+}
+export function nextSlot() {
+  const today = istDate();
+  for (const d of [0, 1]) for (const s of SLOTS) {
+    const ts = istTs(addDays(today, d), s);
+    if (ts > Date.now()) return new Date(ts).toISOString();
+  }
+  return "";
+}
+
+export async function videoFor(userId: number, id: number) {
+  const v = await row<Video>("SELECT * FROM videos WHERE id = ? AND user_id = ?", [id, userId]);
+  if (!v) throw Object.assign(new Error("Video not found"), { status: 404 });
+  return v;
+}
+
+/* Creates the day + video folder on Drive with its description file. */
+export async function createVideo(userId: number, date: string, title: string, description: string, position?: number) {
+  if (!isDate(date)) throw new Error("Pick a valid date");
+  title = title.trim();
+  if (!title) throw new Error("Title is required");
+  if (!position) {
+    const r = await row<{ m: number | null }>("SELECT MAX(position) m FROM videos WHERE user_id = ? AND post_date = ?", [userId, date]);
+    position = Number(r?.m || 0) + 1;
+  }
+  const g = new Google(userId);
+  const dayId = await g.folder(date, await driveRoot(userId));
+  const name = folderName(position, title);
+  const folderId = await g.createFolder(name, dayId);
+  const body = txtBody(title, description);
+  await g.putText(folderId, TXT_NAME, body);
+  const r = await exec(
+    "INSERT INTO videos (user_id, post_date, position, folder_name, title, description, status, drive_folder_id) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?)",
+    [userId, date, position, name, title.slice(0, 300), body, folderId],
+  );
+  await logActivity(userId, "created", `Added ${date} #${position}: ${title}`, r.insertId);
+  return videoFor(userId, r.insertId);
+}

@@ -1,0 +1,121 @@
+"use client";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowRight, Lock, Mail, Sparkles, User } from "lucide-react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { api } from "@/lib/client";
+import { FacebookIcon, InstagramIcon, Spinner, YouTubeIcon } from "@/components/ui";
+
+export default function LoginPage() {
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [state, setState] = useState<{ has_users: boolean; signup_open: boolean } | null>(null);
+  const [f, setF] = useState({ name: "", email: "", password: "" });
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api("auth.state").then((s) => {
+      if (s.user) location.href = "/dashboard";
+      setState(s);
+      if (!s.has_users) setMode("signup");
+    }).catch(() => setState({ has_users: true, signup_open: false }));
+  }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(mode === "login" ? "auth.login" : "auth.signup", f);
+      toast.success(mode === "login" ? "Welcome back" : "Account created");
+      location.href = "/dashboard";
+    } catch (err: any) {
+      toast.error(err.message);
+      setBusy(false);
+    }
+  };
+
+  const first = state && !state.has_users;
+
+  return (
+    <main className="relative grid min-h-screen lg:grid-cols-2">
+      <div className="grid-bg pointer-events-none absolute inset-0" />
+
+      {/* left: brand */}
+      <section className="relative hidden flex-col justify-between p-12 lg:flex">
+        <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="flex items-center gap-3">
+          <div className="grid size-11 place-items-center rounded-2xl bg-gradient-to-br from-amber-500 to-pink-500 shadow-lg shadow-pink-500/30"><Sparkles className="size-5" /></div>
+          <span className="text-lg font-bold">Duniya Studio</span>
+        </motion.div>
+        <div>
+          <motion.h1 initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className="text-5xl font-bold leading-tight tracking-tight">
+            Upload once.<br /><span className="grad-text">Post everywhere,</span><br />every day.
+          </motion.h1>
+          <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }} className="mt-5 max-w-md text-[var(--color-muted)]">
+            Drop your day folders, and they go out on YouTube, Facebook and Instagram on schedule. Track every post and its views in one place.
+          </motion.p>
+          <div className="mt-10 flex gap-4">
+            {[{ I: YouTubeIcon, c: "#ff4545" }, { I: FacebookIcon, c: "#5299f5" }, { I: InstagramIcon, c: "#b62bd0" }].map(({ I, c }, i) => (
+              <motion.div key={i} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: [0, -8, 0] }} transition={{ opacity: { delay: 0.4 + i * 0.1 }, y: { duration: 3.5, repeat: Infinity, delay: i * 0.5, ease: "easeInOut" } }}
+                className="glass grid size-16 place-items-center" style={{ color: c, boxShadow: `0 10px 40px -12px ${c}` }}>
+                <I className="size-7" />
+              </motion.div>
+            ))}
+          </div>
+        </div>
+        <p className="text-xs text-[var(--color-muted)]">Runs on your machine · your data stays in your MySQL</p>
+      </section>
+
+      {/* right: form */}
+      <section className="relative flex items-center justify-center p-6">
+        <motion.div initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: "spring", stiffness: 200, damping: 22 }} className="glass w-full max-w-md p-8 shadow-2xl shadow-black/40">
+          {!state ? (
+            <div className="grid h-72 place-items-center"><Spinner className="size-6" /></div>
+          ) : (
+            <>
+              <h2 className="text-2xl font-bold">{first ? "Create the admin account" : mode === "login" ? "Welcome back" : "Create your account"}</h2>
+              <p className="mt-1 text-sm text-[var(--color-muted)]">{first ? "The first account manages the app and its sign-ups." : mode === "login" ? "Log in to manage your channels." : "Connect your own channels after signing up."}</p>
+
+              {!first && state.signup_open && (
+                <div className="relative mt-6 grid grid-cols-2 rounded-xl bg-black/30 p-1 text-sm font-medium">
+                  {(["login", "signup"] as const).map((m) => (
+                    <button key={m} type="button" onClick={() => setMode(m)} className="relative z-10 rounded-lg py-2 transition-colors" style={{ color: mode === m ? "#fff" : "var(--color-muted)" }}>
+                      {mode === m && <motion.span layoutId="tab" className="absolute inset-0 -z-10 rounded-lg bg-white/10" transition={{ type: "spring", stiffness: 400, damping: 30 }} />}
+                      {m === "login" ? "Log in" : "Sign up"}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={submit} className="mt-6 space-y-4">
+                <AnimatePresence initial={false}>
+                  {mode === "signup" && (
+                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}>
+                      <Field icon={<User className="size-4" />} label="Name"><input className="input pl-10" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" required autoComplete="name" /></Field>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                <Field icon={<Mail className="size-4" />} label="Email"><input className="input pl-10" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="you@example.com" required autoComplete="email" /></Field>
+                <Field icon={<Lock className="size-4" />} label="Password"><input className="input pl-10" type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "signup" ? "At least 8 characters" : "••••••••"} required minLength={mode === "signup" ? 8 : 1} autoComplete={mode === "signup" ? "new-password" : "current-password"} /></Field>
+                <motion.button whileTap={{ scale: 0.98 }} className="btn btn-primary w-full py-3 text-base" disabled={busy}>
+                  {busy ? <Spinner /> : <>{mode === "login" ? "Log in" : "Create account"} <ArrowRight className="size-4" /></>}
+                </motion.button>
+              </form>
+              {!state.signup_open && state.has_users && <p className="mt-5 text-center text-xs text-[var(--color-muted)]">Sign-ups are closed. Ask the admin for an account.</p>}
+            </>
+          )}
+        </motion.div>
+      </section>
+    </main>
+  );
+}
+
+function Field({ icon, label, children }: { icon: React.ReactNode; label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="lbl">{label}</label>
+      <div className="relative">
+        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]">{icon}</span>
+        {children}
+      </div>
+    </div>
+  );
+}

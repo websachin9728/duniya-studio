@@ -1,0 +1,321 @@
+import { NextResponse, type NextRequest } from "next/server";
+import bcrypt from "bcryptjs";
+import { exec, logActivity, row, rows } from "@/lib/db";
+import { createSession, currentUser, destroySession, type User } from "@/lib/auth";
+import { Google } from "@/lib/google";
+import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRuns, instagramAccount } from "@/lib/services";
+import { PLATFORMS, SETTING_DEFS, SLOTS, getSetting, platformOn, platforms, setSetting, signupOpen, type Platform } from "@/lib/settings";
+import { TXT_NAME, createVideo, driveRoot, isDate, nextSlot, schedule, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
+import { encrypt } from "@/lib/crypto";
+
+export const dynamic = "force-dynamic";
+const CHUNK = 8 * 1024 * 1024;
+
+type Ctx = { body: any; user: User; ip: string };
+class ApiError extends Error { constructor(msg: string, public status = 400) { super(msg); } }
+const fail = (msg: string, status = 400): never => { throw new ApiError(msg, status); };
+const str = (b: any, k: string, max = 5000) => String(b?.[k] ?? "").trim().slice(0, max);
+
+/* ---------- helpers ---------- */
+async function counts(uid: number) {
+  const c: Record<string, number> = { draft: 0, uploading: 0, ready: 0, posted: 0, failed: 0 };
+  for (const r of await rows<{ status: string; n: number }>("SELECT status, COUNT(*) n FROM videos WHERE user_id = ? GROUP BY status", [uid])) c[r.status] = Number(r.n);
+  return c;
+}
+
+/* account info from every connected service, cached 10 minutes */
+async function liveInfo(uid: number, refresh = false) {
+  const cache = JSON.parse((await getSetting(uid, "_live_cache")) || "{}");
+  if (!refresh && cache.at > Date.now() / 1000 - 600) return cache;
+  const info: any = { at: Math.floor(Date.now() / 1000), checks: {} };
+  const g = new Google(uid);
+  const tryIt = async (key: string, fn: () => Promise<unknown>) => {
+    try { info[key] = await fn(); info.checks[key] = { ok: true }; }
+    catch (e: any) { info.checks[key] = { ok: false, error: e.message }; }
+  };
+  const jobs: Promise<void>[] = [];
+  if (await g.ready()) {
+    jobs.push(tryIt("drive", () => g.quota()));
+    if (await platformOn(uid, "youtube")) jobs.push(tryIt("youtube", () => g.channel()));
+  } else info.checks.drive = { ok: false, error: "Google not connected" };
+  if ((await platformOn(uid, "facebook")) || (await platformOn(uid, "instagram"))) jobs.push(tryIt("facebook", () => facebookPage(uid)));
+  if (await platformOn(uid, "instagram")) jobs.push(tryIt("instagram", () => instagramAccount(uid)));
+  if (await githubReady(uid)) jobs.push(tryIt("github", async () => ({ runs: (await githubRuns(uid)).slice(0, 5) })));
+  await Promise.all(jobs);
+  await setSetting(uid, "_live_cache", JSON.stringify(info));
+  return info;
+}
+
+/* ---------- actions that need no login ---------- */
+const PUBLIC: Record<string, (b: any, ip: string) => Promise<unknown>> = {
+  async "auth.state"() {
+    const hasUsers = Boolean(await row("SELECT id FROM users LIMIT 1"));
+    return { user: await currentUser(), has_users: hasUsers, signup_open: await signupOpen(hasUsers) };
+  },
+  async "auth.signup"(b) {
+    const hasUsers = Boolean(await row("SELECT id FROM users LIMIT 1"));
+    if (!(await signupOpen(hasUsers))) fail("Sign-ups are closed. Ask the admin for an account.");
+    const name = str(b, "name", 100), email = str(b, "email", 190).toLowerCase(), pw = String(b.password || "");
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail("Enter your name and a valid email");
+    if (pw.length < 8) fail("Password must be at least 8 characters");
+    if (await row("SELECT id FROM users WHERE email = ?", [email])) fail("This email already has an account. Please log in.");
+    const role = hasUsers ? "user" : "admin";
+    const r = await exec("INSERT INTO users (name, email, password_hash, role, last_login_at) VALUES (?, ?, ?, ?, NOW())", [name, email, await bcrypt.hash(pw, 12), role]);
+    await createSession(r.insertId);
+    await logActivity(r.insertId, "account", `Account created (${role})`);
+    return {};
+  },
+  async "auth.login"(b, ip) {
+    const tries = await row<{ c: number }>("SELECT COUNT(*) c FROM login_attempts WHERE ip = ? AND success = 0 AND created_at > NOW() - INTERVAL 15 MINUTE", [ip]);
+    if (Number(tries?.c) >= 8) fail("Too many wrong attempts. Try again in 15 minutes.", 429);
+    const u = await row<{ id: number; password_hash: string; is_active: number }>("SELECT id, password_hash, is_active FROM users WHERE email = ?", [str(b, "email", 190).toLowerCase()]);
+    const ok = Boolean(u && (await bcrypt.compare(String(b.password || ""), u.password_hash)));
+    await exec("INSERT INTO login_attempts (ip, success) VALUES (?, ?)", [ip, ok ? 1 : 0]);
+    if (!ok || !u) fail("Wrong email or password");
+    if (!u!.is_active) fail("This account is disabled");
+    await exec("UPDATE users SET last_login_at = NOW() WHERE id = ?", [u!.id]);
+    await createSession(u!.id);
+    return {};
+  },
+  async "auth.logout"() { await destroySession(); return {}; },
+};
+
+/* ---------- actions for signed-in users ---------- */
+const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
+  async dashboard({ user, body }) {
+    const uid = user.id;
+    const g = new Google(uid);
+    let sync: unknown = null;
+    const configured = (await g.ready()) && Boolean(await getSetting(uid, "drive_root_folder_id"));
+    if (configured && Number(await getSetting(uid, "_last_sync")) < Date.now() / 1000 - 300) {
+      try { sync = await syncFromDrive(uid); } catch (e: any) { sync = { error: e.message }; }
+    }
+    const today = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = CURDATE()", [uid]);
+    const week = await rows<{ d: string; n: number }>("SELECT DATE(posted_at) d, COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND posted_at > NOW() - INTERVAL 14 DAY GROUP BY d ORDER BY d", [uid]);
+    return {
+      counts: await counts(uid), today: Number(today?.n || 0), week, next_slot: nextSlot(), slots: SLOTS,
+      schedule: (await schedule(uid)).slice(0, 10),
+      activity: await rows("SELECT type, message, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 12", [uid]),
+      live: configured ? await liveInfo(uid, Boolean(body.refresh)) : null,
+      platforms: await platforms(uid), configured, sync, last_sync: Number(await getSetting(uid, "_last_sync")),
+    };
+  },
+
+  async sync({ user }) {
+    const r = await syncFromDrive(user.id);
+    await logActivity(user.id, "sync", `Synced with Drive: ${r.total} videos (${r.added} new)`);
+    return r;
+  },
+
+  async "videos.list"({ user, body }) {
+    const where = ["user_id = ?"]; const p: unknown[] = [user.id];
+    const st = str(body, "status", 20);
+    if (st && st !== "all") { where.push("status = ?"); p.push(st); }
+    const s = str(body, "search", 100);
+    if (s) { where.push("(title LIKE ? OR description LIKE ?)"); p.push(`%${s}%`, `%${s}%`); }
+    const order = st === "posted" ? "posted_at DESC" : "post_date, position, id";
+    const list = await rows<Video & { eta?: string | null }>(`SELECT * FROM videos WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 500`, p);
+    const eta = new Map((await schedule(user.id, 60)).map((x) => [x.id, x.at]));
+    for (const v of list) v.eta = eta.get(v.id) ?? null;
+    return { videos: list, counts: await counts(user.id), platforms: await platforms(user.id) };
+  },
+
+  async "videos.create"({ user, body }) {
+    const pos = body.position ? Math.max(1, Number(body.position)) : undefined;
+    return { video: await createVideo(user.id, str(body, "date", 10), str(body, "title", 300), str(body, "description", 5000), pos) };
+  },
+
+  async "videos.update"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.id));
+    if (v.status === "posted") fail("Already posted, it cannot be changed");
+    const g = new Google(user.id);
+    const title = str(body, "title", 300) || v.title;
+    const desc = "description" in body ? str(body, "description") : v.description || "";
+    const date = str(body, "date", 10) || v.post_date;
+    const pos = body.position ? Math.max(1, Number(body.position)) : v.position;
+    const body2 = txtBody(title, desc);
+    if (body2 !== (v.description || "") || title !== v.title) await g.putText(v.drive_folder_id!, TXT_NAME, body2);
+    let name = v.folder_name;
+    if (pos !== v.position) { name = `${String(pos).padStart(2, "0")}_${v.folder_name.replace(/^\d+_/, "")}`; await g.rename(v.drive_folder_id!, name); }
+    if (date !== v.post_date) {
+      if (!isDate(date)) fail("Bad date");
+      const from = (await g.parents(v.drive_folder_id!))[0];
+      await g.move(v.drive_folder_id!, from, await g.folder(date, await driveRoot(user.id)));
+    }
+    await exec("UPDATE videos SET title = ?, description = ?, post_date = ?, position = ?, folder_name = ? WHERE id = ?", [title, body2, date, pos, name, v.id]);
+    await logActivity(user.id, "edited", `Edited: ${title}`, v.id);
+    return { video: await videoFor(user.id, v.id) };
+  },
+
+  async "videos.delete"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.id));
+    if (v.drive_folder_id) await new Google(user.id).remove(v.drive_folder_id);
+    await exec("DELETE FROM videos WHERE id = ?", [v.id]);
+    await exec("DELETE FROM upload_sessions WHERE video_id = ?", [v.id]);
+    await logActivity(user.id, "deleted", `Deleted: ${v.title}`);
+    return {};
+  },
+
+  async "videos.retry"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.id));
+    await new Google(user.id).setProps(v.drive_folder_id!, { fails: "0" });
+    await exec("UPDATE videos SET fails = 0, status = IF(video_name IS NULL, 'draft', 'ready') WHERE id = ?", [v.id]);
+    await logActivity(user.id, "edited", `Retry enabled: ${v.title}`, v.id);
+    return {};
+  },
+
+  /* browser -> 8 MB chunks -> /api/upload/<session> -> Google */
+  async "upload.start"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.video_id));
+    const kind = str(body, "kind", 10), size = Number(body.size || 0), mime = str(body, "mime", 100) || "application/octet-stream";
+    if (!["video", "thumb"].includes(kind) || size <= 0) fail("Bad file");
+    if (kind === "video" && !mime.startsWith("video/")) fail("That is not a video file");
+    if (kind === "thumb" && !["image/jpeg", "image/png"].includes(mime)) fail("Thumbnail must be JPG or PNG");
+    if (kind === "thumb" && size > 2 * 1024 * 1024) fail("Thumbnail max 2 MB (YouTube limit)");
+    const name = kind === "thumb" ? `Thumbnail.${mime === "image/png" ? "png" : "jpg"}` : str(body, "name", 200).replace(/[^\w.\-]+/gu, "_") || "video.mp4";
+    const g = new Google(user.id);
+    for (const f of await g.list(v.drive_folder_id!)) {
+      if ((kind === "video" && f.mimeType.startsWith("video/")) || (kind === "thumb" && f.mimeType.startsWith("image/"))) await g.remove(f.id);
+    }
+    const url = await g.startUpload(v.drive_folder_id!, name, mime, size);
+    await exec("UPDATE upload_sessions SET status = 'replaced' WHERE video_id = ? AND kind = ? AND status = 'open'", [v.id, kind]);
+    const r = await exec("INSERT INTO upload_sessions (user_id, video_id, kind, file_name, mime, size, session_url) VALUES (?, ?, ?, ?, ?, ?, ?)", [user.id, v.id, kind, name, mime, size, encrypt(url)]);
+    if (kind === "video") await exec("UPDATE videos SET status = 'uploading', video_name = ?, video_size = ? WHERE id = ?", [name, size, v.id]);
+    return { session: r.insertId, chunk: CHUNK };
+  },
+
+  async schedule({ user }) {
+    return {
+      slots: SLOTS, schedule: await schedule(user.id, 45),
+      days: await rows("SELECT post_date d, COUNT(*) n, SUM(status = 'posted') posted, SUM(status = 'ready') ready, SUM(status IN ('draft','uploading')) pending FROM videos WHERE user_id = ? GROUP BY post_date", [user.id]),
+    };
+  },
+
+  async analytics({ user, body }) {
+    const uid = user.id;
+    const posted = await rows<Video>("SELECT * FROM videos WHERE user_id = ? AND status = 'posted' ORDER BY posted_at DESC LIMIT 200", [uid]);
+    const g = new Google(uid);
+    const errors: string[] = [];
+    let yt: Record<string, any> = {}, fb: Record<string, any> = {};
+    /* fresh numbers at most every 30 minutes, kept daily in video_stats for trends */
+    const fresh = Boolean(body.refresh) || Number(await getSetting(uid, "_stats_at")) < Date.now() / 1000 - 1800;
+    if (fresh) {
+      if ((await g.ready()) && (await platformOn(uid, "youtube"))) { try { yt = await g.videoStats(posted.map((p) => p.yt_id!).filter(Boolean)); } catch (e: any) { errors.push(`YouTube: ${e.message}`); } }
+      if (await platformOn(uid, "facebook")) { try { fb = await facebookVideoStats(uid, posted.map((p) => p.fb_id!).filter(Boolean)); } catch (e: any) { errors.push(`Facebook: ${e.message}`); } }
+      for (const p of posted) {
+        const save = (platform: string, s?: { views: number; likes: number; comments: number }) =>
+          s && exec("INSERT INTO video_stats (video_id, platform, views, likes, comments, captured_on) VALUES (?, ?, ?, ?, ?, CURDATE()) ON DUPLICATE KEY UPDATE views = VALUES(views), likes = VALUES(likes), comments = VALUES(comments)", [p.id, platform, s.views, s.likes, s.comments]);
+        await save("youtube", p.yt_id ? yt[p.yt_id] : undefined);
+        await save("facebook", p.fb_id ? fb[p.fb_id] : undefined);
+      }
+      await setSetting(uid, "_stats_at", String(Math.floor(Date.now() / 1000)));
+    }
+    const latest = await rows<{ video_id: number; platform: string; views: number; likes: number; comments: number }>(
+      `SELECT s.video_id, s.platform, s.views, s.likes, s.comments FROM video_stats s JOIN videos v ON v.id = s.video_id
+       WHERE v.user_id = ? AND s.captured_on = (SELECT MAX(captured_on) FROM video_stats s2 WHERE s2.video_id = s.video_id AND s2.platform = s.platform)`, [uid]);
+    const trend = await rows<{ d: string; platform: string; views: number }>(
+      `SELECT s.captured_on d, s.platform, SUM(s.views) views FROM video_stats s JOIN videos v ON v.id = s.video_id
+       WHERE v.user_id = ? AND s.captured_on > CURDATE() - INTERVAL 30 DAY GROUP BY s.captured_on, s.platform ORDER BY d`, [uid]);
+    const perDay = await rows("SELECT DATE(posted_at) d, COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND posted_at > NOW() - INTERVAL 30 DAY GROUP BY d ORDER BY d", [uid]);
+    const platform = { youtube: posted.filter((p) => p.yt_id).length, facebook: posted.filter((p) => p.fb_id).length, instagram: posted.filter((p) => p.ig_id).length };
+    const privacy: Record<string, string> = {};
+    for (const [id, s] of Object.entries(yt)) privacy[id] = s.privacy;
+    return { posted, latest, trend, per_day: perDay, platform, privacy, errors, live: (await g.ready()) ? await liveInfo(uid) : null };
+  },
+
+  async activity({ user }) {
+    return { activity: await rows("SELECT id, type, message, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 300", [user.id]) };
+  },
+
+  /* ---------- settings ---------- */
+  async "settings.get"({ user }) {
+    const out: Record<string, any> = {};
+    for (const [k, d] of Object.entries(SETTING_DEFS)) {
+      const v = await getSetting(user.id, k);
+      out[k] = { ...d, set: v !== "", value: d.secret ? (v ? "••••••••" + v.slice(-4) : "") : v };
+    }
+    return { settings: out, platforms: await platforms(user.id), slots: SLOTS, user, signup_open: (await getSetting(0, "allow_signup")) !== "0" };
+  },
+  async "settings.save"({ user, body }) {
+    for (const [k, d] of Object.entries(SETTING_DEFS)) {
+      if (!(k in body)) continue;
+      const v = String(body[k] ?? "").trim();
+      if (d.secret && v.startsWith("••")) continue;
+      await setSetting(user.id, k, v);
+    }
+    for (const p of Object.keys(PLATFORMS)) if (`enable_${p}` in body) await setSetting(user.id, `enable_${p}`, body[`enable_${p}`] ? "1" : "0");
+    await setSetting(user.id, "_live_cache", "");
+    await setSetting(user.id, "_google_access", "");
+    await logActivity(user.id, "settings", "Settings updated");
+    return {};
+  },
+  async "settings.test"({ user }) { return { live: await liveInfo(user.id, true) }; },
+  async "settings.reveal"({ user, body }) {
+    if (!SETTING_DEFS[str(body, "name", 60)]) fail("Unknown setting");
+    const u = await row<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
+    if (!(await bcrypt.compare(String(body.password || ""), u!.password_hash))) fail("Wrong password");
+    return { value: await getSetting(user.id, str(body, "name", 60)) };
+  },
+  async "account.password"({ user, body }) {
+    const u = await row<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", [user.id]);
+    if (!(await bcrypt.compare(String(body.current || ""), u!.password_hash))) fail("Current password is wrong");
+    if (String(body.new || "").length < 8) fail("New password must be at least 8 characters");
+    await exec("UPDATE users SET password_hash = ? WHERE id = ?", [await bcrypt.hash(String(body.new), 12), user.id]);
+    await logActivity(user.id, "account", "Password changed");
+    return {};
+  },
+
+  /* ---------- GitHub runner ---------- */
+  async "runs.list"({ user }) {
+    if (!(await githubReady(user.id))) return { ready: false, runs: [] };
+    return { ready: true, runs: await githubRuns(user.id) };
+  },
+  async "runs.dispatch"({ user, body }) {
+    await githubDispatch(user.id, Boolean(body.dry_run));
+    await logActivity(user.id, "run", body.dry_run ? "Started a dry run" : "Started Post now");
+    return {};
+  },
+
+  /* ---------- admin ---------- */
+  async "admin.users"({ user }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    return {
+      users: await rows(`SELECT u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.created_at,
+        (SELECT COUNT(*) FROM videos v WHERE v.user_id = u.id) videos, (SELECT COUNT(*) FROM videos v WHERE v.user_id = u.id AND v.status = 'posted') posted
+        FROM users u ORDER BY u.id`),
+      signup_open: (await getSetting(0, "allow_signup")) !== "0",
+    };
+  },
+  async "admin.user"({ user, body }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    const id = Number(body.id);
+    if (id === user.id) fail("You cannot change your own account here");
+    if ("is_active" in body) await exec("UPDATE users SET is_active = ? WHERE id = ?", [body.is_active ? 1 : 0, id]);
+    if (["admin", "user"].includes(body.role)) await exec("UPDATE users SET role = ? WHERE id = ?", [body.role, id]);
+    return {};
+  },
+  async "admin.signup"({ user, body }) {
+    if (user.role !== "admin") fail("Admins only", 403);
+    await setSetting(0, "allow_signup", body.open ? "1" : "0");
+    return {};
+  },
+};
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ action: string }> }) {
+  const { action } = await params;
+  try {
+    /* custom header = only our own pages can call (other sites would need CORS) */
+    if (req.headers.get("x-ds") !== "1") fail("Bad request", 403);
+    const body = await req.json().catch(() => ({}));
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
+    if (PUBLIC[action]) return NextResponse.json({ ok: true, ...(await PUBLIC[action](body, ip) as object) });
+    const user = await currentUser();
+    if (!user) fail("Please log in", 401);
+    if (!PRIVATE[action]) fail("Unknown action", 404);
+    return NextResponse.json({ ok: true, ...(await PRIVATE[action]({ body, user: user!, ip }) as object) });
+  } catch (e: any) {
+    const status = e instanceof ApiError ? e.status : e.status || 500;
+    if (status >= 500) console.error(`[api ${action}]`, e);
+    return NextResponse.json({ ok: false, error: e.message || "Something went wrong" }, { status });
+  }
+}
