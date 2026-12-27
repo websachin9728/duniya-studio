@@ -123,3 +123,13 @@ table.tbl tbody tr:hover { background: rgb(255 255 255 / .03); }
 .guide a { color: #fbbf24; text-decoration: underline; text-underline-offset: 2px; }
 .guide code { background: rgb(255 255 255 / .08); padding: .05rem .35rem; border-radius: .35rem; font-size: .8rem; }
 .guide b { color: #fff; }
+
+/* shimmering orange-pink text for the Trending link */
+.hot-text {
+  background: linear-gradient(90deg, #fdba74, #f472b6, #fde68a, #fb923c, #fdba74);
+  background-size: 300% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: hotflow 3s linear infinite;
+}
+@keyframes hotflow { to { background-position: -300% 0; } }
+@media (prefers-reduced-motion: reduce) { .hot-text { animation: none; } }
