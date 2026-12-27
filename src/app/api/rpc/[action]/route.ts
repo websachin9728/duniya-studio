@@ -7,6 +7,7 @@ import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRu
 import { postNow } from "@/lib/runner";
 import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
 import { enabledProviders } from "@/lib/oauth";
+import { CATEGORIES, DEFAULT_TOPICS, indiaTrending, topicTrending } from "@/lib/trending";
 import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, planToday, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
@@ -339,6 +340,27 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     for (const [k, x] of Object.entries(v)) await setSetting(user.id, `post_${k}`, x);
     await logActivity(user.id, "settings", `Posting settings saved (${mode === "auto" ? `auto, ${window.replace("-", ":00 to ")}:00` : `times ${v.slots}`}${special.length ? `, ${special.length} special day(s)` : ""})`);
     return { warning: await afterSettings(user.id, false) };
+  },
+  async trending({ user, body }) {
+    const kind = body.kind === "topic" ? "topic" : "india";
+    const refresh = Boolean(body.refresh);
+    const topics = JSON.parse((await getSetting(user.id, "trend_topics")) || "null") ?? DEFAULT_TOPICS;
+    try {
+      if (kind === "india") {
+        const cat = CATEGORIES.some(([id]) => id === String(body.category)) ? String(body.category) : "0";
+        return { topics, result: await indiaTrending(user.id, cat, refresh) };
+      }
+      const topic = str(body, "topic", 80) || topics[0] || "Hanuman";
+      const days = [1, 3, 7, 30].includes(Number(body.days)) ? Number(body.days) : 7;
+      return { topics, result: await topicTrending(user.id, topic, days, refresh) };
+    } catch (e: any) {
+      fail(/quota/i.test(e.message) ? "YouTube's daily limit is used up. Try again tomorrow (cached results still show)." : /not connected|refresh token|invalid_grant/i.test(e.message) ? "Connect Google in Settings first" : e.message);
+    }
+  },
+  async "trending.topics"({ user, body }) {
+    const list = Array.isArray(body.topics) ? [...new Set(body.topics.map((t: unknown) => String(t).trim().slice(0, 40)).filter(Boolean))].slice(0, 15) : [];
+    await setSetting(user.id, "trend_topics", JSON.stringify(list));
+    return { topics: list };
   },
   async "yt.playlists"({ user }) {
     try {

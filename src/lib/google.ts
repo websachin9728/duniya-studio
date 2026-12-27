@@ -87,6 +87,11 @@ export class Google {
     return String(j.scope || "").split(" ").includes("https://www.googleapis.com/auth/youtube");
   }
   /* the channel's playlists (needs the full youtube scope: Settings -> Reconnect Google) */
+  /* any YouTube Data API GET (read-only), e.g. yt("videos", { chart: "mostPopular" }) */
+  async yt(path: string, params: Record<string, string | number>) {
+    const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
+    return jsonFetch(`https://www.googleapis.com/youtube/v3/${path}?${q}`, { headers: await this.h() });
+  }
   async playlists(): Promise<{ id: string; title: string; count: number }[]> {
     const out: { id: string; title: string; count: number }[] = [];
     let page = "";

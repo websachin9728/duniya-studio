@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Activity, BarChart3, CalendarDays, CloudUpload, Film, LayoutDashboard, LifeBuoy, LogOut, Menu, Play, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Activity, BarChart3, Flame, CalendarDays, CloudUpload, Film, LayoutDashboard, LifeBuoy, LogOut, Menu, Play, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
 import { api } from "@/lib/client";
 import { clsx } from "./ui";
 
@@ -15,6 +15,7 @@ const NAV = [
   { href: "/videos", label: "Videos", icon: Film },
   { href: "/calendar", label: "Schedule", icon: CalendarDays },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  { href: "/trending", label: "Trending", icon: Flame },
   { href: "/runs", label: "Runs", icon: Play },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings },
