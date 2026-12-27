@@ -149,6 +149,7 @@ function SettingsTab() {
   if (!data) return <Skeleton className="h-96" />;
   const groups = new Map<string, [string, any][]>();
   for (const e of Object.entries(data.settings) as [string, any][]) groups.set(e[1].group, [...(groups.get(e[1].group) || []), e]);
+  const dirty = Object.entries(data.settings).some(([k, v]: any) => (vals[k] ?? "") !== (v.value ?? ""));
   const save = async () => { try { await api("admin.settings.save", vals); toast.success("Saved"); reload(); } catch (e: any) { toast.error(e.message); } };
   return (
     <>
@@ -169,7 +170,12 @@ function SettingsTab() {
           </Card>
         ))}
       </div>
-      <div className="mt-6 flex justify-end"><AsyncButton className="btn btn-primary" onClick={save}><Save className="size-4" /> Save settings</AsyncButton></div>
+      <div className="sticky bottom-4 z-20 mt-6 flex justify-end">
+        <div className={clsx("glass flex items-center gap-4 rounded-2xl p-2 pl-4 shadow-2xl", dirty && "border-amber-400/40")}>
+          <span className={clsx("text-sm", dirty ? "text-amber-200" : "text-[var(--color-muted)]")}>{dirty ? "You have unsaved changes" : "All changes saved"}</span>
+          <AsyncButton className="btn btn-primary" onClick={save} disabled={!dirty}><Save className="size-4" /> Save settings</AsyncButton>
+        </div>
+      </div>
     </>
   );
 }

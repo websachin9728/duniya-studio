@@ -58,8 +58,10 @@ export async function githubRuns(userId: number) {
   const j = await github(userId, "GET", "/actions/runs?per_page=20");
   return (j.workflow_runs ?? []).map((r: any) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion, created: r.created_at, updated: r.updated_at, url: r.html_url, title: r.display_title || r.name }));
 }
-export async function githubDispatch(userId: number, dryRun: boolean, folder = "") {
-  await github(userId, "POST", "/actions/workflows/post.yml/dispatches", { ref: "main", inputs: { dry_run: dryRun ? "true" : "false", folder } });
+export async function githubDispatch(userId: number, dryRun: boolean, folder = "", scheduled = false) {
+  const inputs: Record<string, string> = { dry_run: dryRun ? "true" : "false", folder };
+  if (scheduled) inputs.scheduled = "true";
+  await github(userId, "POST", "/actions/workflows/post.yml/dispatches", { ref: "main", inputs });
 }
 
 /* Copies the keys from Settings to the GitHub repo (secrets + variables), so the poster always uses the same ones.

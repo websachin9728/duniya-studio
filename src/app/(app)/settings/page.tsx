@@ -65,7 +65,6 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Settings" sub="Your own keys and channels. Secrets are encrypted in the database and never shown in full.">
         <AsyncButton onClick={test} disabled={dirty}><Wifi className="size-4" /> Test connections</AsyncButton>
-        <AsyncButton className="btn btn-primary" onClick={save} disabled={!dirty}><Save className="size-4" /> Save</AsyncButton>
       </PageHeader>
 
       <Card className="mb-6">
@@ -126,6 +125,8 @@ export default function SettingsPage() {
         <PasswordCard />
       </div>
 
+      <SaveBar dirty={dirty} onSave={save} label="Save keys" />
+
       <RevealModal name={reveal} label={reveal ? data.settings[reveal].label : ""} onClose={() => setReveal(null)} />
     </>
   );
@@ -149,10 +150,6 @@ function PostingCard({ initial }: { initial: any }) {
           <h3 className="flex items-center gap-2 font-semibold"><Clock className="size-4 text-amber-400" />Posting</h3>
           <p className="mt-1 text-sm text-[var(--color-muted)]">One video goes out at each time you pick (IST). The poster reads this on every run, no code change needed.</p>
         </div>
-        <AsyncButton className="btn btn-primary" disabled={!dirty || !slots.length} onClick={async () => {
-          try { const r = await api("posting.save", f); toast.success("Posting settings saved"); if (r.warning) toast.warning(r.warning); }
-          catch (e: any) { toast.error(e.message); }
-        }}><Save className="size-4" /> Save posting</AsyncButton>
       </div>
       <label className="lbl">Posting times · {slots.length} a day</label>
       <div className="flex flex-wrap gap-2">
@@ -200,6 +197,13 @@ function PostingCard({ initial }: { initial: any }) {
       <p className="mt-4 rounded-xl bg-white/[.04] p-3 text-xs leading-relaxed text-[var(--color-muted)]">
         <b className="text-white">YouTube Short or video?</b> YouTube decides by itself: a <b className="text-white">vertical (9:16)</b> video up to <b className="text-white">3 minutes</b> becomes a Short, a landscape (16:9) video is always a normal video. Each video&apos;s format is shown on the Videos page.
       </p>
+      <div className="mt-5 flex items-center justify-end gap-3 border-t border-white/5 pt-4">
+        {dirty && <span className="text-xs text-amber-300">Not saved yet</span>}
+        <AsyncButton className="btn btn-primary" disabled={!dirty || !slots.length} onClick={async () => {
+          try { const r = await api("posting.save", f); toast.success("Posting settings saved"); if (r.warning) toast.warning(r.warning); }
+          catch (e: any) { toast.error(e.message); }
+        }}><Save className="size-4" /> Save posting</AsyncButton>
+      </div>
     </Card>
   );
 }
@@ -236,5 +240,17 @@ function PasswordCard() {
         <AsyncButton className="btn btn-ghost w-full" disabled={f.new.length < 8} onClick={async () => { try { await api("account.password", f); toast.success("Password changed"); setF({ current: "", new: "" }); } catch (e: any) { toast.error(e.message); } }}>Update password</AsyncButton>
       </div>
     </Card>
+  );
+}
+
+/* Save button that stays at the bottom of the screen, so a change is never left unsaved */
+function SaveBar({ dirty, onSave, label = "Save" }: { dirty: boolean; onSave: () => Promise<void>; label?: string }) {
+  return (
+    <div className="sticky bottom-4 z-20 mt-6 flex justify-end">
+      <motion.div layout className={clsx("glass flex items-center gap-4 rounded-2xl p-2 pl-4 shadow-2xl transition-colors", dirty ? "border-amber-400/40 shadow-amber-500/10" : "")}>
+        <span className={clsx("text-sm", dirty ? "text-amber-200" : "text-[var(--color-muted)]")}>{dirty ? "You have unsaved changes" : "All changes saved"}</span>
+        <AsyncButton className="btn btn-primary" onClick={onSave} disabled={!dirty}><Save className="size-4" /> {label}</AsyncButton>
+      </motion.div>
+    </div>
   );
 }
