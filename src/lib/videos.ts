@@ -16,7 +16,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const isDate = (s: string) => DATE_RE.test(s);
 
 export function slug(s: string) {
-  return s.replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 60).replace(/^_+|_+$/g, "") || "Video";
+  return s.replace(/[^\p{L}\p{M}\p{N}]+/gu, "_").slice(0, 60).replace(/^_+|_+$/g, "") || "Video";
 }
 export const folderName = (position: number, label: string) => `${String(position).padStart(2, "0")}_${slug(label)}`;
 export const titleFromFolder = (name: string) => name.replace(/^\d+[\s._-]+/, "").replace(/_/g, " ").trim();
