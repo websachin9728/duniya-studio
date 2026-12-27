@@ -84,11 +84,10 @@ export default function Shell({ user, children }: { user: U; children: React.Rea
           <button onClick={() => setOpen(true)} className="rounded-lg p-2 hover:bg-white/10"><Menu className="size-5" /></button>
           <span className="font-semibold">Duniya Studio</span>
         </header>
-        <AnimatePresence mode="wait">
-          <motion.main key={path} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} className="mx-auto max-w-7xl p-4 md:p-8">
-            {children}
-          </motion.main>
-        </AnimatePresence>
+        {/* enter-only page animation: an exit animation here blocks the next page under the App Router */}
+        <motion.main key={path} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }} className="mx-auto max-w-7xl p-4 md:p-8">
+          {children}
+        </motion.main>
       </div>
     </div>
   );
