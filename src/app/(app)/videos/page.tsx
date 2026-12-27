@@ -1,12 +1,13 @@
 "use client";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
-import { Film, ImageIcon, ListVideo, Pencil, RotateCcw, Search, Send, Trash2, Upload as UploadIcon } from "lucide-react";
+import { Film, ImageIcon, ListVideo, Music, Pencil, RotateCcw, Search, Send, Trash2, Upload as UploadIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtBytes, fmtDate, fmtWhen, useApi } from "@/lib/client";
 import { AsyncButton, Card, Empty, Modal, PLATFORM_UI, PageHeader, Skeleton, StatusBadge, Thumb, clsx, type PlatformKey } from "@/components/ui";
 import { formats } from "@/components/formats";
+import { AUDIO_RE, sendFile } from "@/lib/upload-client";
 
 const TABS = [
   { k: "all", label: "All" }, { k: "ready", label: "Ready" }, { k: "draft", label: "Needs video" },
@@ -113,7 +114,7 @@ export default function VideosPage() {
         )}
       </Card>
 
-      <EditModal video={edit} posting={data?.posting} platforms={data?.platforms} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />
+      <EditModal video={edit} posting={data?.posting} platforms={data?.platforms} onClose={() => setEdit(null)} onSaved={(close = true) => { if (close) setEdit(null); reload(); }} />
       <Modal open={!!post} onClose={() => setPost(null)} title="Post this video now?">
         <p className="text-sm text-[var(--color-muted)]">“{post?.title}” goes out right away on every platform that is switched on, without waiting for its time slot. The next videos keep their times.</p>
         <p className="mt-3 rounded-xl bg-white/[.04] p-3 text-xs text-[var(--color-muted)]">{data?.github ? "Runs on GitHub: your computer can be switched off." : "Runs on this computer: keep it on and online until it says Posted (a 600 MB video takes a few minutes)."}</p>
@@ -147,6 +148,7 @@ function FormatCell({ v, fbDefault, on, playlist }: { v: any; fbDefault?: string
         {on?.facebook?.on && f.fb && chip(`FB ${f.fb}`, f.fb === "Reel" ? "bg-sky-500/15 text-sky-300" : "bg-white/10 text-white/80")}
       </div>
       {playlist && on?.youtube?.on && <span className="flex max-w-[160px] items-center gap-1 truncate text-[11px] text-[var(--color-muted)]"><ListVideo className="size-3 shrink-0" />{playlist}</span>}
+      {v.audio_name && <span title={v.audio_name} className="flex max-w-[160px] items-center gap-1 truncate text-[11px] text-violet-300"><Music className="size-3 shrink-0" />Music added</span>}
     </div>
   );
 }
@@ -155,15 +157,32 @@ function IconBtn({ children, onClick, title, danger }: { children: React.ReactNo
   return <button title={title} onClick={onClick} className={clsx("rounded-lg p-2 text-[var(--color-muted)] transition-colors", danger ? "hover:bg-red-500/15 hover:text-red-300" : "hover:bg-white/10 hover:text-white")}>{children}</button>;
 }
 
+const VOLUMES = [0, 10, 20, 30, 50, 80, 100];
 const PRIV = { public: "Public", unlisted: "Unlisted", private: "Private" } as Record<string, string>;
 const FBF = { auto: "Auto", reel: "Reel", video: "Video" } as Record<string, string>;
 
-function EditModal({ video, posting, platforms, onClose, onSaved }: { video: any; posting?: any; platforms?: any; onClose: () => void; onSaved: () => void }) {
-  const [f, setF] = useState({ title: "", description: "", date: "", position: 1, playlist: "", yt_privacy: "", fb_format: "", skip: [] as string[] });
+function EditModal({ video, posting, platforms, onClose, onSaved }: { video: any; posting?: any; platforms?: any; onClose: () => void; onSaved: (close?: boolean) => void }) {
+  const [f, setF] = useState({ title: "", description: "", date: "", position: 1, playlist: "", yt_privacy: "", fb_format: "", skip: [] as string[], vid_vol: "" });
+  const [audioName, setAudioName] = useState<string | null>(null);
+  const [audioBusy, setAudioBusy] = useState(0);
   const { data: pl } = useApi("yt.playlists");
   useEffect(() => {
-    if (video) setF({ title: video.title, description: video.description || "", date: video.post_date, position: video.position, playlist: video.playlist || "", yt_privacy: video.yt_privacy || "", fb_format: video.fb_format || "", skip: (video.skip || "").split(",").filter(Boolean) });
+    if (video) setF({ title: video.title, description: video.description || "", date: video.post_date, position: video.position, playlist: video.playlist || "", yt_privacy: video.yt_privacy || "", fb_format: video.fb_format || "", skip: (video.skip || "").split(",").filter(Boolean), vid_vol: video.vid_vol == null ? "" : String(video.vid_vol) });
+    if (video) setAudioName(video.audio_name || null);
   }, [video]);
+  const addAudio = async (file?: File) => {
+    if (!file) return;
+    if (!AUDIO_RE.test(file.name)) { toast.error("Use an MP3, M4A, AAC or WAV file"); return; }
+    if (file.size > 50 * 1024 * 1024) { toast.error("Audio max 50 MB"); return; }
+    setAudioBusy(0.01);
+    try { await sendFile(video.id, "audio", file, (p) => setAudioBusy(Math.max(p, 0.01))); setAudioName(file.name); toast.success("Music added"); onSaved(false); }
+    catch (e: any) { toast.error(e.message); }
+    finally { setAudioBusy(0); }
+  };
+  const removeAudio = async () => {
+    try { await api("videos.audio.remove", { id: video.id }); setAudioName(null); toast.success("Music removed"); onSaved(false); }
+    catch (e: any) { toast.error(e.message); }
+  };
   const fm = video ? formats({ ...video, fb_format: f.fb_format }, posting?.fb_format) : null;
   const save = async () => {
     try { await api("videos.update", { id: video.id, ...f }); toast.success("Saved, Drive updated"); onSaved(); }
@@ -214,6 +233,29 @@ function EditModal({ video, posting, platforms, onClose, onSaved }: { video: any
             </select>
           </div>
         </div>
+      </div>
+      <div className="mt-4 rounded-2xl border border-white/10 bg-white/[.02] p-4">
+        <div className="mb-3 flex items-center gap-2 text-sm font-medium"><Music className="size-4 text-violet-300" />Background music</div>
+        <div className="grid items-end gap-3 md:grid-cols-[1fr_220px]">
+          <div className="flex flex-wrap items-center gap-2">
+            {audioName
+              ? <span className="flex min-w-0 items-center gap-2 rounded-xl bg-violet-500/10 px-3 py-2 text-sm text-violet-200"><Music className="size-4 shrink-0" /><span className="truncate">{audioName}</span></span>
+              : <span className="text-sm text-[var(--color-muted)]">No music. The video goes out with its own sound.</span>}
+            <label className={clsx("btn btn-ghost cursor-pointer", audioBusy && "pointer-events-none opacity-60")}>
+              {audioBusy ? `Uploading ${Math.round(audioBusy * 100)}%` : audioName ? "Replace" : "Add music"}
+              <input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden onChange={(e) => { addAudio(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+            {audioName && !audioBusy && <AsyncButton className="btn btn-ghost text-red-300" onClick={removeAudio}>Remove</AsyncButton>}
+          </div>
+          <div>
+            <label className="lbl">Video&apos;s own sound under the music</label>
+            <select className="input" value={f.vid_vol} onChange={(e) => setF({ ...f, vid_vol: e.target.value })}>
+              <option value="">Default ({posting?.vid_vol ?? 20}%)</option>
+              {VOLUMES.map((x) => <option key={x} value={x}>{x === 0 ? "Off (music only)" : `${x}%`}</option>)}
+            </select>
+          </div>
+        </div>
+        <p className="mt-2 text-[11px] text-[var(--color-muted)]">Use only free-to-use music (YouTube Studio → Audio Library). It loops if shorter than the video and stops where the video ends.</p>
       </div>
       <div className="mt-4">
         <label className="lbl">Description and #hashtags (the whole post text)</label>

@@ -1,16 +1,17 @@
 "use client";
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle2, CloudUpload, FileText, FolderOpen, ImageIcon, Pause, Play, Plus, RotateCcw, Trash2, Video, XCircle } from "lucide-react";
+import { CheckCircle2, CloudUpload, FileText, FolderOpen, ImageIcon, Music, Pause, Play, Plus, RotateCcw, Trash2, Video, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtBytes, fmtDate, todayIST } from "@/lib/client";
 import { Card, Empty, Modal, PageHeader, Spinner, StatusBadge, clsx } from "@/components/ui";
+import { AUDIO_RE, sendFile } from "@/lib/upload-client";
 
 type Item = {
   key: string; date: string; position: number; folder: string; title: string; description: string;
-  video?: File; thumb?: File; txt?: File;
+  video?: File; thumb?: File; txt?: File; audio?: File;
   include: boolean; existing?: { id: number; status: string } | null;
-  state: "waiting" | "creating" | "thumb" | "video" | "done" | "error" | "skipped";
+  state: "waiting" | "creating" | "thumb" | "audio" | "video" | "done" | "error" | "skipped";
   progress: number; speed: number; error?: string; videoId?: number;
 };
 
@@ -18,8 +19,6 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv)$/i;
 const IMG_RE = /\.(jpe?g|png)$/i;
 
-const videoMime = (f: File) => f.type.startsWith("video/") ? f.type : /\.mov$/i.test(f.name) ? "video/quicktime" : /\.webm$/i.test(f.name) ? "video/webm" : "video/mp4";
-const imgMime = (f: File) => /\.png$/i.test(f.name) ? "image/png" : "image/jpeg";
 const titleFrom = (s: string) => s.replace(/\.[^.]+$/, "").replace(/^\d+[\s._-]+/, "").replace(/_/g, " ").trim();
 
 /* walk a dropped folder tree (Chrome/Safari) */
@@ -56,8 +55,9 @@ function group(files: { file: File; path: string }[], fallbackDate: string) {
     if (!video) continue;
     const thumb = g.files.find((f) => IMG_RE.test(f.name) && /thumb/i.test(f.name)) ?? g.files.find((f) => IMG_RE.test(f.name));
     const txt = g.files.find((f) => /\.txt$/i.test(f.name));
+    const audio = g.files.find((f) => AUDIO_RE.test(f.name));
     const pos = Number(/^(\d+)/.exec(g.folder!)?.[1] || 0);
-    items.push({ key: g.key!, date: g.date!, folder: g.folder!, position: pos, title: titleFrom(g.folder!), description: "", video, thumb, txt, include: true, state: "waiting", progress: 0, speed: 0 });
+    items.push({ key: g.key!, date: g.date!, folder: g.folder!, position: pos, title: titleFrom(g.folder!), description: "", video, thumb, txt, audio, include: true, state: "waiting", progress: 0, speed: 0 });
   }
   items.sort((a, b) => a.date.localeCompare(b.date) || a.position - b.position || a.folder.localeCompare(b.folder));
   /* number the ones without NN_ after the numbered ones of their day */
@@ -114,28 +114,6 @@ export default function UploadPage() {
     load(files);
   };
 
-  /* upload one file in chunks through the app to Google Drive */
-  async function sendFile(videoId: number, kind: "video" | "thumb", file: File, onProgress: (p: number, speed: number) => void) {
-    const mime = kind === "video" ? videoMime(file) : imgMime(file);
-    const { session, chunk } = await api("upload.start", { video_id: videoId, kind, size: file.size, mime, name: file.name });
-    let offset = 0, tries = 0;
-    const t0 = performance.now();
-    while (offset < file.size) {
-      if (stopRef.current) throw new Error("Paused");
-      try {
-        const r = await fetch(`/api/upload/${session}?o=${offset}`, { method: "PUT", headers: { "x-ds": "1", "content-type": "application/octet-stream" }, body: file.slice(offset, offset + chunk) });
-        const j = await r.json();
-        if (!j.ok) throw new Error(j.error);
-        offset = j.received; tries = 0;
-        onProgress(offset / file.size, offset / ((performance.now() - t0) / 1000));
-        if (j.done) return;
-      } catch (e: any) {
-        if (++tries > 5 || /expired|not found/i.test(e.message)) throw e;
-        await new Promise((r) => setTimeout(r, 1500 * tries));
-      }
-    }
-  }
-
   const start = async () => {
     stopRef.current = false; setRunning(true);
     const todo = items.filter((i) => i.include && i.state !== "done");
@@ -151,10 +129,14 @@ export default function UploadPage() {
         }
         if (it.thumb) {
           if (it.thumb.size > 2 * 1024 * 1024) toast.warning(`${it.title}: thumbnail is over 2 MB, skipped (YouTube limit)`);
-          else { patch(it.key, { state: "thumb", progress: 0 }); await sendFile(id!, "thumb", it.thumb, () => {}); }
+          else { patch(it.key, { state: "thumb", progress: 0 }); await sendFile(id!, "thumb", it.thumb, () => {}, () => stopRef.current); }
+        }
+        if (it.audio) {
+          if (it.audio.size > 50 * 1024 * 1024) toast.warning(`${it.title}: audio is over 50 MB, skipped`);
+          else { patch(it.key, { state: "audio", progress: 0 }); await sendFile(id!, "audio", it.audio, () => {}, () => stopRef.current); }
         }
         patch(it.key, { state: "video", progress: 0 });
-        await sendFile(id!, "video", it.video!, (p, speed) => patch(it.key, { progress: p, speed }));
+        await sendFile(id!, "video", it.video!, (p, speed) => patch(it.key, { progress: p, speed }), () => stopRef.current);
         patch(it.key, { state: "done", progress: 1 });
         ok++;
       } catch (e: any) {
@@ -179,7 +161,7 @@ export default function UploadPage() {
 
   return (
     <>
-      <PageHeader title="Upload" sub="Drop day folders from Duniya_Diaries. Each video folder needs the video; Thumbnail.jpg and Description_Hashtags.txt are picked up automatically.">
+      <PageHeader title="Upload" sub="Drop day folders from Duniya_Diaries. Each video folder needs the video; Thumbnail.jpg, Description_Hashtags.txt and an Audio.mp3 (background music) are picked up automatically.">
         <button className="btn btn-ghost" onClick={() => setManual(true)}><Plus className="size-4" /> Add one video</button>
       </PageHeader>
 
@@ -236,6 +218,7 @@ export default function UploadPage() {
                       <span className="flex items-center gap-1"><Video className="size-3" />{fmtBytes(it.video?.size)}</span>
                       <span className={clsx("flex items-center gap-1", !it.thumb && "text-amber-400")}><ImageIcon className="size-3" />{it.thumb ? "thumbnail" : "no thumbnail"}</span>
                       <span className={clsx("flex items-center gap-1", !it.txt && "text-amber-400")}><FileText className="size-3" />{it.txt ? `${it.description.length} chars` : "no description"}</span>
+                      {it.audio && <span className="flex items-center gap-1 text-violet-300"><Music className="size-3" />{it.audio.name}</span>}
                       {it.existing && <span className="flex items-center gap-1">already in app: <StatusBadge status={it.existing.status} /></span>}
                     </div>
                     {it.state === "video" && (
@@ -269,7 +252,7 @@ function StateIcon({ item, onRetry }: { item: Item; onRetry: () => void }) {
   const s = item.state;
   if (s === "done") return <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: "spring" }}><CheckCircle2 className="size-6 text-emerald-400" /></motion.span>;
   if (s === "error") return <button onClick={onRetry} title="Try again" className="flex items-center gap-1 text-xs text-red-300"><XCircle className="size-5" /><RotateCcw className="size-4" /></button>;
-  if (s === "creating" || s === "thumb") return <span className="flex items-center gap-2 text-xs text-[var(--color-muted)]"><Spinner /> {s === "creating" ? "Creating" : "Thumbnail"}</span>;
+  if (s === "creating" || s === "thumb" || s === "audio") return <span className="flex items-center gap-2 text-xs text-[var(--color-muted)]"><Spinner /> {s === "creating" ? "Creating" : s === "audio" ? "Audio" : "Thumbnail"}</span>;
   if (s === "video") return <Spinner className="size-5 text-pink-400" />;
   if (s === "skipped") return <span className="text-xs text-[var(--color-muted)]">skip</span>;
   return <span className="text-xs text-[var(--color-muted)]">waiting</span>;
@@ -294,10 +277,11 @@ function ManualAdd({ open, onClose, onAdd, defaultDate }: { open: boolean; onClo
   const [f, setF] = useState({ date: defaultDate, title: "", description: "" });
   const [video, setVideo] = useState<File>();
   const [thumb, setThumb] = useState<File>();
-  useEffect(() => { if (open) { setF({ date: defaultDate, title: "", description: "" }); setVideo(undefined); setThumb(undefined); } }, [open, defaultDate]);
+  const [audio, setAudio] = useState<File>();
+  useEffect(() => { if (open) { setF({ date: defaultDate, title: "", description: "" }); setVideo(undefined); setThumb(undefined); setAudio(undefined); } }, [open, defaultDate]);
   const add = () => {
     if (!video || !f.title.trim()) { toast.error("Title and video are required"); return; }
-    onAdd({ key: `manual-${Date.now()}`, date: f.date, position: 0, folder: f.title, title: f.title.trim(), description: f.description.trim() ? `${f.title.trim()}\n\n${f.description.trim()}` : "", video, thumb, include: true, state: "waiting", progress: 0, speed: 0, existing: null });
+    onAdd({ key: `manual-${Date.now()}`, date: f.date, position: 0, folder: f.title, title: f.title.trim(), description: f.description.trim() ? `${f.title.trim()}\n\n${f.description.trim()}` : "", video, thumb, audio, include: true, state: "waiting", progress: 0, speed: 0, existing: null });
   };
   return (
     <Modal open={open} onClose={onClose} title="Add one video">
@@ -308,6 +292,7 @@ function ManualAdd({ open, onClose, onAdd, defaultDate }: { open: boolean; onClo
         <div className="grid grid-cols-2 gap-3">
           <label className="glass glass-hover cursor-pointer p-4 text-center text-sm"><Video className="mx-auto mb-1 size-5" />{video ? video.name : "Choose video"}<input type="file" accept="video/*" hidden onChange={(e) => setVideo(e.target.files?.[0])} /></label>
           <label className="glass glass-hover cursor-pointer p-4 text-center text-sm"><ImageIcon className="mx-auto mb-1 size-5" />{thumb ? thumb.name : "Thumbnail (optional)"}<input type="file" accept="image/jpeg,image/png" hidden onChange={(e) => setThumb(e.target.files?.[0])} /></label>
+          <label className="glass glass-hover col-span-2 cursor-pointer p-3 text-center text-sm"><Music className="mx-auto mb-1 size-5" />{audio ? audio.name : "Background music (optional, MP3/M4A/WAV)"}<input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden onChange={(e) => setAudio(e.target.files?.[0])} /></label>
         </div>
         <button className="btn btn-primary w-full" onClick={add}>Add to list</button>
       </div>

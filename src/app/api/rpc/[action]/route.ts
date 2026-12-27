@@ -7,7 +7,7 @@ import { facebookPage, facebookVideoStats, githubDispatch, githubReady, githubRu
 import { postNow } from "@/lib/runner";
 import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, getSlots, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
 import { enabledProviders } from "@/lib/oauth";
-import { TXT_NAME, createVideo, driveRoot, isDate, nextSlot, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
+import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
@@ -170,10 +170,20 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       await g.move(v.drive_folder_id!, from, await g.folder(date, await driveRoot(user.id)));
     }
     await exec("UPDATE videos SET title = ?, description = ?, post_date = ?, position = ?, folder_name = ? WHERE id = ?", [title, body2, date, pos, name, v.id]);
-    if (["playlist", "yt_privacy", "fb_format", "skip"].some((k) => k in body)) {
-      await setVideoOptions(user.id, v, { playlist: body.playlist, yt_privacy: body.yt_privacy, fb_format: body.fb_format, skip: Array.isArray(body.skip) ? body.skip : undefined });
+    if (["playlist", "yt_privacy", "fb_format", "skip", "vid_vol"].some((k) => k in body)) {
+      await setVideoOptions(user.id, v, { playlist: body.playlist, yt_privacy: body.yt_privacy, fb_format: body.fb_format, skip: Array.isArray(body.skip) ? body.skip : undefined, vid_vol: body.vid_vol });
     }
     await logActivity(user.id, "edited", `Edited: ${title}`, v.id);
+    return { video: await videoFor(user.id, v.id) };
+  },
+
+  async "videos.audio.remove"({ user, body }) {
+    const v = await videoFor(user.id, Number(body.id));
+    if (v.status === "posted") fail("Already posted");
+    const g = new Google(user.id);
+    for (const f of await g.list(v.drive_folder_id!)) if (f.mimeType.startsWith("audio/")) await g.remove(f.id);
+    await exec("UPDATE videos SET audio_name = NULL WHERE id = ?", [v.id]);
+    await logActivity(user.id, "edited", `Removed background audio: ${v.title}`, v.id);
     return { video: await videoFor(user.id, v.id) };
   },
 
@@ -207,14 +217,18 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
   async "upload.start"({ user, body }) {
     const v = await videoFor(user.id, Number(body.video_id));
     const kind = str(body, "kind", 10), size = Number(body.size || 0), mime = str(body, "mime", 100) || "application/octet-stream";
-    if (!["video", "thumb"].includes(kind) || size <= 0) fail("Bad file");
+    if (!["video", "thumb", "audio"].includes(kind) || size <= 0) fail("Bad file");
+    if (kind === "audio" && !mime.startsWith("audio/")) fail("That is not an audio file (use MP3, M4A or WAV)");
+    if (kind === "audio" && size > 50 * 1024 * 1024) fail("Audio max 50 MB");
+    if (kind === "audio" && v.status === "posted") fail("Already posted");
     if (kind === "video" && !mime.startsWith("video/")) fail("That is not a video file");
     if (kind === "thumb" && !["image/jpeg", "image/png"].includes(mime)) fail("Thumbnail must be JPG or PNG");
     if (kind === "thumb" && size > 2 * 1024 * 1024) fail("Thumbnail max 2 MB (YouTube limit)");
-    const name = kind === "thumb" ? `Thumbnail.${mime === "image/png" ? "png" : "jpg"}` : str(body, "name", 200).replace(/[^\w.\-]+/gu, "_") || "video.mp4";
+    const ext = (str(body, "name", 200).match(/\.(mp3|m4a|aac|wav)$/i)?.[1] || "mp3").toLowerCase();
+    const name = kind === "thumb" ? `Thumbnail.${mime === "image/png" ? "png" : "jpg"}` : kind === "audio" ? `Audio.${ext}` : str(body, "name", 200).replace(/[^\w.\-]+/gu, "_") || "video.mp4";
     const g = new Google(user.id);
     for (const f of await g.list(v.drive_folder_id!)) {
-      if ((kind === "video" && f.mimeType.startsWith("video/")) || (kind === "thumb" && f.mimeType.startsWith("image/"))) await g.remove(f.id);
+      if ((kind === "video" && f.mimeType.startsWith("video/")) || (kind === "thumb" && f.mimeType.startsWith("image/")) || (kind === "audio" && f.mimeType.startsWith("audio/"))) await g.remove(f.id);
     }
     const url = await g.startUpload(v.drive_folder_id!, name, mime, size);
     await exec("UPDATE upload_sessions SET status = 'replaced' WHERE video_id = ? AND kind = ? AND status = 'open'", [v.id, kind]);
@@ -302,6 +316,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       yt_category: /^\d{1,3}$/.test(String(body.yt_category)) ? String(body.yt_category) : POSTING_DEFAULTS.yt_category,
       yt_playlist: str(body, "yt_playlist", 100),
       fb_format: ["auto", "reel", "video"].includes(body.fb_format) ? body.fb_format : POSTING_DEFAULTS.fb_format,
+      vid_vol: VOLUMES.includes(Number(body.vid_vol)) ? String(Number(body.vid_vol)) : POSTING_DEFAULTS.vid_vol,
     };
     for (const [k, x] of Object.entries(v)) await setSetting(user.id, `post_${k}`, x);
     await logActivity(user.id, "settings", `Posting settings saved (times ${v.slots})`);

@@ -32,6 +32,10 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ sess
     await exec("UPDATE upload_sessions SET bytes_sent = ?, drive_file_id = ?, status = ? WHERE id = ?", [r.received, r.fileId, done ? "done" : "open", s.id]);
     if (done) {
       if (s.kind === "thumb") await exec("UPDATE videos SET has_thumbnail = 1 WHERE id = ?", [s.video_id]);
+      else if (s.kind === "audio") {
+        await exec("UPDATE videos SET audio_name = ? WHERE id = ?", [s.file_name, s.video_id]);
+        await logActivity(user.id, "uploaded", `Background audio added: ${s.file_name}`, s.video_id);
+      }
       else {
         await exec("UPDATE videos SET status = 'ready' WHERE id = ?", [s.video_id]);
         await logActivity(user.id, "uploaded", `Uploaded ${s.file_name} (${Math.round(size / 1048576)} MB)`, s.video_id);

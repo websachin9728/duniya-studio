@@ -9,6 +9,7 @@ export type Video = {
   status: Status; drive_folder_id: string | null; video_name: string | null; video_size: number | null; has_thumbnail: number;
   yt_id: string | null; fb_id: string | null; ig_id: string | null; fails: number; error: string | null; posted_at: string | null; updated_at: string; created_at: string;
   width: number | null; height: number | null; duration: number | null; playlist: string | null; yt_privacy: string | null; fb_format: string | null; skip: string | null;
+  audio_name: string | null; vid_vol: number | null;
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -58,6 +59,8 @@ export async function syncFromDrive(userId: number) {
     const video = files.find((f) => f.mimeType.startsWith("video/") && Number(f.size || 0) > 0);
     const txt = files.find((f) => /\.txt$/i.test(f.name));
     const thumb = files.some((f) => /^image\/(jpeg|png)$/.test(f.mimeType));
+    const audio = files.find((f) => f.mimeType.startsWith("audio/") && Number(f.size || 0) > 0);
+    const extra = [audio?.name ?? null, p.vid_vol != null && p.vid_vol !== "" ? Number(p.vid_vol) : null];
     let title = old?.title ?? "";
     let desc = old?.description ?? "";
     if (!old && txt) [title, desc] = splitTxt(await g.downloadText(txt.id));
@@ -81,13 +84,14 @@ export async function syncFromDrive(userId: number) {
       );
       if (old.status !== status && status === "posted") await logActivity(userId, "posted", `Posted: ${title}`, old.id);
       if (old.status !== status && status === "failed") await logActivity(userId, "error", `Failed 3 times: ${title}`, old.id);
+      await exec("UPDATE videos SET audio_name = ?, vid_vol = ? WHERE id = ?", [...extra, old.id]);
       if (fails > old.fails && p.last_error) await logActivity(userId, "error", `Post failed (try ${fails}): ${p.last_error}`, old.id);
     } else {
       await exec(
         `INSERT INTO videos (user_id, post_date, position, folder_name, title, description, status, drive_folder_id, video_name, video_size, has_thumbnail, yt_id, fb_id, ig_id, fails,
-          width, height, duration, playlist, yt_privacy, fb_format, skip, posted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'posted', NOW(), NULL))`,
-        [userId, date, pos, item.name, title.slice(0, 300), desc, status, item.id, vName, vSize, thumb ? 1 : 0, ...ids, fails, ...dims, ...opts, status],
+          width, height, duration, playlist, yt_privacy, fb_format, skip, audio_name, vid_vol, posted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'posted', NOW(), NULL))`,
+        [userId, date, pos, item.name, title.slice(0, 300), desc, status, item.id, vName, vSize, thumb ? 1 : 0, ...ids, fails, ...dims, ...opts, ...extra, status],
       );
       added++;
     }
@@ -184,7 +188,7 @@ export async function pushConfig(userId: number) {
   const off: string[] = [];
   for (const k of Object.keys(PLATFORMS) as Platform[]) if (!(await platformOn(userId, k))) off.push(k);
   const props: Record<string, string | null> = {
-    cfg_slots: p.slots, cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_off: off.join(",") || null,
+    cfg_slots: p.slots, cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_vid_vol: p.vid_vol, cfg_off: off.join(",") || null,
   };
   /* slots that already passed today count as used, so a new time list never posts a missed slot late */
   const cur = await g.props(root);
@@ -195,11 +199,13 @@ export async function pushConfig(userId: number) {
 }
 
 /* Per-video options live on the video's Drive folder; empty = use the default from Settings. */
-export async function setVideoOptions(userId: number, v: Video, o: { playlist?: string; yt_privacy?: string; fb_format?: string; skip?: string[] }) {
+export const VOLUMES = [0, 10, 20, 30, 50, 80, 100];
+export async function setVideoOptions(userId: number, v: Video, o: { playlist?: string; yt_privacy?: string; fb_format?: string; skip?: string[]; vid_vol?: string | number }) {
   const playlist = (o.playlist ?? v.playlist ?? "").trim().slice(0, 100) || null;
   const priv = ["public", "unlisted", "private"].includes(o.yt_privacy ?? "") ? o.yt_privacy! : o.yt_privacy === "" ? null : v.yt_privacy;
   const fmt = ["auto", "reel", "video"].includes(o.fb_format ?? "") ? o.fb_format! : o.fb_format === "" ? null : v.fb_format;
   const skip = o.skip ? o.skip.filter((x) => x in PLATFORMS).join(",") || null : v.skip;
-  await new Google(userId).setProps(v.drive_folder_id!, { playlist, yt_priv: priv, fb_fmt: fmt, skip });
-  await exec("UPDATE videos SET playlist = ?, yt_privacy = ?, fb_format = ?, skip = ? WHERE id = ?", [playlist, priv, fmt, skip, v.id]);
+  const vol = o.vid_vol === undefined ? v.vid_vol : o.vid_vol === "" || o.vid_vol === null ? null : VOLUMES.includes(Number(o.vid_vol)) ? Number(o.vid_vol) : v.vid_vol;
+  await new Google(userId).setProps(v.drive_folder_id!, { playlist, yt_priv: priv, fb_fmt: fmt, skip, vid_vol: vol == null ? null : String(vol) });
+  await exec("UPDATE videos SET playlist = ?, yt_privacy = ?, fb_format = ?, skip = ?, vid_vol = ? WHERE id = ?", [playlist, priv, fmt, skip, vol, v.id]);
 }

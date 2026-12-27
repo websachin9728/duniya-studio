@@ -1,6 +1,6 @@
 "use client";
 import { motion } from "motion/react";
-import { CheckCircle2, Clock, Eye, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Eye, Music, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, useApi } from "@/lib/client";
@@ -163,7 +163,7 @@ function PostingCard({ initial }: { initial: any }) {
           </motion.button>
         ))}
       </div>
-      <div className="mt-5 grid gap-4 md:grid-cols-4">
+      <div className="mt-5 grid gap-4 md:grid-cols-5">
         <div>
           <label className="lbl">YouTube visibility</label>
           <select className="input" value={f.yt_privacy} onChange={(e) => setF({ ...f, yt_privacy: e.target.value })}>
@@ -185,8 +185,16 @@ function PostingCard({ initial }: { initial: any }) {
         <div>
           <label className="lbl">Facebook format</label>
           <select className="input" value={f.fb_format} onChange={(e) => setF({ ...f, fb_format: e.target.value })}>
-            <option value="auto">Auto: vertical ≤ 90 s → Reel</option><option value="reel">Always Reel</option><option value="video">Always video</option>
+            <option value="auto">Auto</option><option value="reel">Always Reel</option><option value="video">Always video</option>
           </select>
+          <p className="mt-1 text-[11px] text-[var(--color-muted)]">Auto: vertical up to 90 s goes as a Reel</p>
+        </div>
+        <div>
+          <label className="lbl flex items-center gap-1.5"><Music className="size-3.5" /> Video sound with music</label>
+          <select className="input" value={f.vid_vol} onChange={(e) => setF({ ...f, vid_vol: e.target.value })}>
+            {[0, 10, 20, 30, 50, 80, 100].map((x) => <option key={x} value={String(x)}>{x === 0 ? "Off (music only)" : `${x}%`}</option>)}
+          </select>
+          <p className="mt-1 text-[11px] text-[var(--color-muted)]">Only when the folder has an Audio.mp3</p>
         </div>
       </div>
       <p className="mt-4 rounded-xl bg-white/[.04] p-3 text-xs leading-relaxed text-[var(--color-muted)]">
