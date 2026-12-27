@@ -162,13 +162,11 @@ export async function schedule(userId: number, days = 30) {
     const hours = hoursFor(ruleFor(date, cfg), avail + (d === 0 ? doneToday : 0));
     let times = hours.map((h) => istTs(date, pad(h)));
     if (d === 0) {
-      /* hours already used today are done; hours that passed without a post are caught up at the next hourly runs */
-      times = times.slice(doneToday);
-      const future = times.filter((t) => t > now);
-      const late = times.length - future.length;
-      const extra: number[] = [];
-      for (let t = Math.ceil((now + IST) / 3600e3) * 3600e3 - IST; extra.length < late && t <= istTs(date, pad(22)); t += 3600e3) if (!future.includes(t)) extra.push(t);
-      times = [...extra, ...future].sort((a, b) => a - b);
+      /* videos only go out at the posting hours; an hour that passed without a post is not made up in between,
+         the next posting hour simply takes the next video. The current hour still counts if its post hasn't gone yet. */
+      const started = times.filter((t) => t <= now);
+      const current = started.length && started[started.length - 1] + 3600e3 > now && doneToday < started.length;
+      times = [...(current ? [started[started.length - 1]] : []), ...times.filter((t) => t > now)];
     }
     for (const ts of times) {
       const i = queue.findIndex((v) => v.post_date <= date);
