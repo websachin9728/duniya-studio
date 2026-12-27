@@ -1,5 +1,5 @@
 "use client";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, Clock, Eye, Music, GitBranch, KeyRound, ListVideo, Lock, RefreshCw, Save, ShieldCheck, Wifi, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -246,11 +246,14 @@ function PasswordCard() {
 /* Save button that stays at the bottom of the screen, so a change is never left unsaved */
 function SaveBar({ dirty, onSave, label = "Save" }: { dirty: boolean; onSave: () => Promise<void>; label?: string }) {
   return (
-    <div className="sticky bottom-4 z-20 mt-6 flex justify-end">
-      <motion.div layout className={clsx("glass flex items-center gap-4 rounded-2xl p-2 pl-4 shadow-2xl transition-colors", dirty ? "border-amber-400/40 shadow-amber-500/10" : "")}>
-        <span className={clsx("text-sm", dirty ? "text-amber-200" : "text-[var(--color-muted)]")}>{dirty ? "You have unsaved changes" : "All changes saved"}</span>
-        <AsyncButton className="btn btn-primary" onClick={onSave} disabled={!dirty}><Save className="size-4" /> {label}</AsyncButton>
-      </motion.div>
-    </div>
+    <AnimatePresence>
+      {dirty && (
+        <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 40, opacity: 0 }}
+          className="fixed bottom-5 right-6 z-30 flex items-center gap-4 rounded-2xl border border-amber-400/40 bg-[#1b1420]/95 p-2 pl-4 shadow-2xl shadow-black/50 backdrop-blur">
+          <span className="text-sm text-amber-200">You have unsaved changes</span>
+          <AsyncButton className="btn btn-primary" onClick={onSave}><Save className="size-4" /> {label}</AsyncButton>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

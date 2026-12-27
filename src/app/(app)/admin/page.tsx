@@ -170,12 +170,12 @@ function SettingsTab() {
           </Card>
         ))}
       </div>
-      <div className="sticky bottom-4 z-20 mt-6 flex justify-end">
-        <div className={clsx("glass flex items-center gap-4 rounded-2xl p-2 pl-4 shadow-2xl", dirty && "border-amber-400/40")}>
-          <span className={clsx("text-sm", dirty ? "text-amber-200" : "text-[var(--color-muted)]")}>{dirty ? "You have unsaved changes" : "All changes saved"}</span>
-          <AsyncButton className="btn btn-primary" onClick={save} disabled={!dirty}><Save className="size-4" /> Save settings</AsyncButton>
+      {dirty && (
+        <div className="fixed bottom-5 right-6 z-30 flex items-center gap-4 rounded-2xl border border-amber-400/40 bg-[#1b1420]/95 p-2 pl-4 shadow-2xl shadow-black/50 backdrop-blur">
+          <span className="text-sm text-amber-200">You have unsaved changes</span>
+          <AsyncButton className="btn btn-primary" onClick={save}><Save className="size-4" /> Save settings</AsyncButton>
         </div>
-      </div>
+      )}
     </>
   );
 }
