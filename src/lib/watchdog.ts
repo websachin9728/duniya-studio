@@ -23,8 +23,8 @@ async function checkUser(userId: number) {
     return t <= Date.now() && Date.now() - t < 3600e3;
   });
   if (!due) return; // nothing due this hour, or it already went out
+  await githubDispatch(userId, false, "", true); // throws when offline, so the next tick tries again
   await setSetting(userId, "_watch_slot", slotKey);
-  await githubDispatch(userId, false, "", true);
   await logActivity(userId, "run", `${String(h).padStart(2, "0")}:00 post had not gone out yet, so Studio started the GitHub run (${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")})`);
 }
 
