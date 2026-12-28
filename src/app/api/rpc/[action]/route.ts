@@ -353,6 +353,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
       yt_playlist: str(body, "yt_playlist", 100),
       fb_format: ["auto", "reel", "video"].includes(body.fb_format) ? body.fb_format : POSTING_DEFAULTS.fb_format,
       vid_vol: VOLUMES.includes(Number(body.vid_vol)) ? String(Number(body.vid_vol)) : POSTING_DEFAULTS.vid_vol,
+      ai: body.ai === "0" ? "0" : "1",
     };
     for (const [k, x] of Object.entries(v)) await setSetting(user.id, `post_${k}`, x);
     await logActivity(user.id, "settings", `Posting settings saved (${mode === "auto" ? `auto, ${window.replace("-", ":00 to ")}:00` : `times ${v.slots}`}${special.length ? `, ${special.length} special day(s)` : ""})`);

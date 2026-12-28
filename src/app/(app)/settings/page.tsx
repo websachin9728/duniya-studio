@@ -282,6 +282,13 @@ function PostingCard({ initial }: { initial: any }) {
           <p className="mt-1 text-[11px] text-[var(--color-muted)]">Only when the folder has an Audio.mp3</p>
         </div>
       </div>
+      <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-white/[.03] p-3">
+        <input type="checkbox" className="mt-0.5 size-4 accent-amber-400" checked={f.ai !== "0"} onChange={(e) => setF({ ...f, ai: e.target.checked ? "1" : "0" })} />
+        <span className="text-sm">
+          <b>Made with AI</b> <span className="text-[var(--color-muted)]">(label every video)</span>
+          <span className="mt-1 block text-xs text-[var(--color-muted)]">YouTube: marked as &quot;altered or synthetic content&quot;. Facebook: an &quot;AI-generated&quot; line is added to the description (Meta&apos;s API cannot set the AI label itself yet). Realistic AI videos without a label get less reach.</span>
+        </span>
+      </label>
       <p className="mt-4 rounded-xl bg-white/[.04] p-3 text-xs leading-relaxed text-[var(--color-muted)]">
         <b className="text-white">YouTube Short or video?</b> YouTube decides by itself: a <b className="text-white">vertical (9:16)</b> video up to <b className="text-white">3 minutes</b> becomes a Short, a landscape (16:9) video is always a normal video. Each video&apos;s format is shown on the Videos page.
       </p>

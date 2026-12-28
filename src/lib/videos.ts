@@ -253,7 +253,7 @@ export async function pushConfig(userId: number) {
   const off: string[] = [];
   for (const k of Object.keys(PLATFORMS) as Platform[]) if (!(await platformOn(userId, k))) off.push(k);
   const props: Record<string, string | null> = {
-    ...planCfg(p), cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_vid_vol: p.vid_vol, cfg_off: off.join(",") || null,
+    ...planCfg(p), cfg_yt_priv: p.yt_privacy, cfg_cat: p.yt_category, cfg_playlist: p.yt_playlist || null, cfg_fb_fmt: p.fb_format, cfg_vid_vol: p.vid_vol, cfg_ai: p.ai === "0" ? "0" : "1", cfg_off: off.join(",") || null,
   };
   await g.setProps(root, props);
 }
