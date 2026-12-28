@@ -85,7 +85,7 @@ export async function syncFromDrive(userId: number) {
       );
       if (old.status !== status && status === "posted") await logActivity(userId, "posted", `Posted: ${title}`, old.id);
       if (old.status !== status && status === "failed") await logActivity(userId, "error", `Failed 3 times: ${title}`, old.id);
-      await exec("UPDATE videos SET audio_name = ?, vid_vol = ? WHERE id = ?", [...extra, old.id]);
+      await exec("UPDATE videos SET audio_name = ?, vid_vol = ?, manual = ? WHERE id = ?", [...extra, p.manual === "1" ? 1 : 0, old.id]);
       if (fails > old.fails && p.last_error) await logActivity(userId, "error", `Post failed (try ${fails}): ${p.last_error}`, old.id);
     } else {
       await exec(
@@ -94,6 +94,7 @@ export async function syncFromDrive(userId: number) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'posted', NOW(), NULL))`,
         [userId, date, pos, item.name, title.slice(0, 300), desc, status, item.id, vName, vSize, thumb ? 1 : 0, ...ids, fails, ...dims, ...opts, ...extra, status],
       );
+      if (p.manual === "1") await exec("UPDATE videos SET manual = 1 WHERE user_id = ? AND drive_folder_id = ?", [userId, item.id]);
       added++;
     }
   };
@@ -134,7 +135,7 @@ async function waiting(userId: number) {
   );
 }
 async function postedOn(userId: number, date: string) {
-  const r = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = ?", [userId, date]);
+  const r = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND manual = 0 AND DATE(posted_at) = ?", [userId, date]);
   return Number(r?.n || 0);
 }
 
@@ -169,7 +170,9 @@ export async function schedule(userId: number, days = 30) {
       times = [...(current ? [started[started.length - 1]] : []), ...times.filter((t) => t > now)];
     }
     for (const ts of times) {
-      const i = queue.findIndex((v) => v.post_date <= date);
+      /* the day's own videos keep that day's times; leftovers from earlier days take the times after them */
+      let i = queue.findIndex((v) => v.post_date === date);
+      if (i === -1) i = queue.findIndex((v) => v.post_date < date);
       if (i === -1) break;
       const [v] = queue.splice(i, 1);
       out.push({ id: v.id, at: new Date(ts).toISOString(), title: v.title, status: v.status, date: v.post_date });
