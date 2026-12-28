@@ -1,7 +1,7 @@
 "use client";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
-import { Film, ImageIcon, ListVideo, Music, Pencil, RotateCcw, Search, Send, Trash2, Upload as UploadIcon } from "lucide-react";
+import { CalendarClock, Film, ImageIcon, ListVideo, Music, Pencil, Search, Send, Trash2, Upload as UploadIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtBytes, fmtDate, fmtWhen, useApi } from "@/lib/client";
@@ -23,6 +23,7 @@ export default function VideosPage() {
   const [edit, setEdit] = useState<any>(null);
   const [del, setDel] = useState<any>(null);
   const [post, setPost] = useState<any>(null);
+  const [resched, setResched] = useState<any>(null);
 
   /* while something is being posted, check Drive every 20 s so the status and links update by themselves */
   const busy = data?.videos?.some((v: any) => v.status === "posting");
@@ -80,7 +81,7 @@ export default function VideosPage() {
                       </td>
                       <td className="whitespace-nowrap">{fmtDate(v.post_date)} <span className="text-xs text-[var(--color-muted)]">#{v.position}</span></td>
                       <td><StatusBadge status={v.status} />{v.fails > 0 && v.status !== "posted" && <div className="mt-1 max-w-[220px] truncate text-[11px] text-red-300" title={v.error || ""}>{v.fails} failed {v.fails === 1 ? "try" : "tries"}{v.error ? `: ${v.error}` : ""}</div>}</td>
-                      <td className="whitespace-nowrap text-sm">{v.status === "posted" ? fmtWhen(v.posted_at) : v.eta ? <span className="text-amber-200">{fmtWhen(v.eta)}</span> : <span className="text-[var(--color-muted)]">—</span>}</td>
+                      <td className="whitespace-nowrap text-sm"><GoesOut v={v} onPick={() => setResched(v)} /></td>
                       <td><FormatCell v={v} fbDefault={data.posting?.fb_format} on={data.platforms} playlist={v.playlist || data.posting?.yt_playlist} /></td>
                       <td>
                         <div className="flex gap-1.5">
@@ -100,7 +101,7 @@ export default function VideosPage() {
                       <td>
                         <div className="flex justify-end gap-1">
                           {(v.status === "ready" || v.status === "failed") && <IconBtn title="Post now" onClick={() => setPost(v)}><Send className="size-4" /></IconBtn>}
-                          {v.status === "failed" && <IconBtn title="Try again" onClick={async () => { await api("videos.retry", { id: v.id }); toast.success("Will be tried again"); reload(); }}><RotateCcw className="size-4" /></IconBtn>}
+                          {v.status !== "posted" && v.status !== "posting" && <IconBtn title="Pick a new time" onClick={() => setResched(v)}><CalendarClock className="size-4" /></IconBtn>}
                           {v.status !== "posted" && v.status !== "posting" && <IconBtn title="Edit" onClick={() => setEdit(v)}><Pencil className="size-4" /></IconBtn>}
                           <IconBtn title="Delete" danger onClick={() => setDel(v)}><Trash2 className="size-4" /></IconBtn>
                         </div>
@@ -115,6 +116,7 @@ export default function VideosPage() {
       </Card>
 
       <EditModal video={edit} posting={data?.posting} platforms={data?.platforms} onClose={() => setEdit(null)} onSaved={(close = true) => { if (close) setEdit(null); reload(); }} />
+      <RescheduleModal video={resched} onClose={() => setResched(null)} onSaved={() => { setResched(null); reload(); }} />
       <Modal open={!!post} onClose={() => setPost(null)} title="Post this video now?">
         <p className="text-sm text-[var(--color-muted)]">“{post?.title}” goes out right away on every platform that is switched on, without waiting for its time slot. The next videos keep their times.</p>
         <p className="mt-3 rounded-xl bg-white/[.04] p-3 text-xs text-[var(--color-muted)]">{data?.github ? "Runs on GitHub: your computer can be switched off." : "Runs on this computer: keep it on and online until it says Posted (a 600 MB video takes a few minutes)."}</p>
@@ -265,6 +267,73 @@ function EditModal({ video, posting, platforms, onClose, onSaved }: { video: any
       <div className="mt-6 flex justify-end gap-2">
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <AsyncButton className="btn btn-primary" onClick={save}>Save</AsyncButton>
+      </div>
+    </Modal>
+  );
+}
+
+const hourLabel = (h: number) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+
+/* "Goes out" cell: its own time, or why it did not go out */
+function GoesOut({ v, onPick }: { v: any; onPick: () => void }) {
+  if (v.status === "posted") return <>{fmtWhen(v.posted_at)}</>;
+  if (v.status === "posting") return <span className="text-sky-300">Posting now…</span>;
+  const s = v.slot;
+  if (!s) return <span className="text-[var(--color-muted)]">—</span>;
+  const pin = v.at_date ? <span className="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">picked</span> : null;
+  if (s.state === "scheduled") return <span className="text-amber-200">{fmtWhen(s.at)}{pin}</span>;
+  const why = s.state === "missed" ? `Missed ${fmtWhen(s.at)}` : s.state === "failed" ? "Did not go out" : "No time left that day";
+  return (
+    <div>
+      <div className="text-red-300">{why}</div>
+      <button onClick={onPick} className="mt-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] text-white hover:bg-white/20"><CalendarClock className="size-3" /> Pick a new time</button>
+    </div>
+  );
+}
+
+function RescheduleModal({ video, onClose, onSaved }: { video: any; onClose: () => void; onSaved: () => void }) {
+  const [date, setDate] = useState("");
+  const [hour, setHour] = useState<number | null>(null);
+  const [info, setInfo] = useState<any>(null);
+  useEffect(() => {
+    if (!video) return;
+    const d = video.at_date || (video.slot?.state === "scheduled" ? video.slot.date : "");
+    setHour(video.at_date ? video.at_hour : null);
+    setInfo(null);
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    setDate(d && d >= today ? d : today);
+  }, [video]);
+  useEffect(() => { if (video && date) api("videos.taken", { date }).then(setInfo).catch(() => setInfo(null)); }, [video, date]);
+  const taken = new Map<number, any>((info?.taken || []).filter((t: any) => t.id !== video?.id).map((t: any) => [t.hour, t]));
+  const hours = Array.from({ length: 14 }, (_, i) => 9 + i);
+  return (
+    <Modal open={!!video} onClose={onClose} title="Pick a new time">
+      <p className="text-sm text-[var(--color-muted)]">“{video?.title}” goes out at the time you pick. The other videos keep their times.</p>
+      {video?.error && <p className="mt-3 rounded-xl bg-red-500/10 p-3 text-xs text-red-200">Last error: {video.error}</p>}
+      <label className="mt-4 block text-xs font-medium text-[var(--color-muted)]">Day</label>
+      <input type="date" className="input mt-1 w-48" min={info?.today} value={date} onChange={(e) => { setDate(e.target.value); setHour(null); }} />
+      <div className="mt-4 text-xs font-medium text-[var(--color-muted)]">Time</div>
+      <div className="mt-2 grid grid-cols-5 gap-2 sm:grid-cols-7">
+        {hours.map((h) => {
+          const t = taken.get(h);
+          const past = info && date === info.today && h < info.hourNow;
+          const off = !!t || past;
+          return (
+            <button key={h} disabled={off} title={t ? `Taken: ${t.title}` : past ? "Already passed" : ""} onClick={() => setHour(h)}
+              className={clsx("rounded-xl border px-2 py-2 text-sm transition-colors", hour === h ? "border-amber-300 bg-amber-400/20 text-amber-100" : off ? "cursor-not-allowed border-white/5 text-white/20 line-through" : "border-white/10 hover:bg-white/10")}>
+              {hourLabel(h)}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[11px] text-[var(--color-muted)]">Crossed-out hours already have a video or have passed.</p>
+      <div className="mt-6 flex flex-wrap justify-end gap-2">
+        {video?.at_date && <AsyncButton className="btn btn-ghost" onClick={async () => { try { await api("videos.reschedule", { id: video.id, date: null }); toast.success("Back to its own day"); onSaved(); } catch (e: any) { toast.error(e.message); } }}>Use its own day</AsyncButton>}
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <AsyncButton className="btn btn-primary" disabled={hour == null || !date} onClick={async () => {
+          try { await api("videos.reschedule", { id: video.id, date, hour }); toast.success(`Set for ${date} ${hourLabel(hour!)}`); onSaved(); }
+          catch (e: any) { toast.error(e.message); }
+        }}><CalendarClock className="size-4" /> Save time</AsyncButton>
       </div>
     </Modal>
   );

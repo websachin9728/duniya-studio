@@ -193,7 +193,7 @@ function PostingCard({ initial }: { initial: any }) {
               </motion.button>
             ))}
           </div>
-          <p className="mt-2 text-xs text-[var(--color-muted)]">One video per time. If a day has more videos than times, the rest go out the next day first.</p>
+          <p className="mt-2 text-xs text-[var(--color-muted)]">One video per time, in folder order. Every video keeps its own time: if one fails or misses its time, the others do not move. Extra videos (more than the times) wait on the Videos page for you to pick a time.</p>
         </div>
       )}
 

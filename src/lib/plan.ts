@@ -45,3 +45,19 @@ export function specialsToProps(list: Special[]): Record<string, string | null> 
   }
   return out;
 }
+
+/* Gives every video of a day its own hour (same as assignDay in the poster), so one failed or missed video never
+   moves the others. pin = an hour the user picked for this date; the rest take the day's hours in folder order.
+   In fixed mode a day with more videos than hours leaves the extra ones without a time (null). */
+export function assignDay<K>(date: string, cfg: PlanCfg, videos: { key: K; pos: number; pin: number | null }[]) {
+  const rule = ruleFor(date, cfg);
+  const pinned = videos.filter((v) => v.pin != null);
+  const taken = new Set(pinned.map((v) => Number(v.pin)));
+  const free = videos.filter((v) => v.pin == null).sort((a, b) => a.pos - b.pos || String(a.key).localeCompare(String(b.key)));
+  const cand = rule.hours.filter((h) => !taken.has(h));
+  const hours = rule.mode === "fixed" ? cand : hoursFor({ mode: "auto", hours: cand, special: false }, free.length);
+  const out = new Map<K, number | null>();
+  for (const v of pinned) out.set(v.key, Number(v.pin));
+  free.forEach((v, i) => out.set(v.key, hours[i] ?? null));
+  return { rule, out };
+}

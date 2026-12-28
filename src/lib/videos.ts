@@ -1,7 +1,7 @@
 import { exec, logActivity, row, rows } from "./db";
 import { FOLDER_MIME, Google, type DriveFile } from "./google";
 import { PLATFORMS, getPosting, getSetting, platformOn, setSetting, type Platform, type Posting } from "./settings";
-import { hoursFor, ruleFor, specialsToProps, type Special } from "./plan";
+import { assignDay, hoursFor, ruleFor, specialsToProps, type Special } from "./plan";
 
 export const TXT_NAME = "Description_Hashtags.txt";
 export type Status = "draft" | "uploading" | "ready" | "posting" | "posted" | "failed";
@@ -10,7 +10,7 @@ export type Video = {
   status: Status; drive_folder_id: string | null; video_name: string | null; video_size: number | null; has_thumbnail: number;
   yt_id: string | null; fb_id: string | null; ig_id: string | null; fails: number; error: string | null; posted_at: string | null; updated_at: string; created_at: string;
   width: number | null; height: number | null; duration: number | null; playlist: string | null; yt_privacy: string | null; fb_format: string | null; skip: string | null;
-  audio_name: string | null; vid_vol: number | null;
+  audio_name: string | null; vid_vol: number | null; manual: number; at_date: string | null; at_hour: number | null;
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -68,7 +68,7 @@ export async function syncFromDrive(userId: number) {
     if (!title) title = titleFromFolder(item.name);
     const fails = Number(p.fails || 0);
     const locked = Date.now() - Number(p.lock || 0) < 45 * 60e3;
-    const status: Status = posted ? "posted" : locked ? "posting" : fails >= 3 ? "failed" : video && txt ? "ready" : old && uploading.has(old.id) ? "uploading" : "draft";
+    const status: Status = posted ? "posted" : locked ? "posting" : fails >= 1 ? "failed" : video && txt ? "ready" : old && uploading.has(old.id) ? "uploading" : "draft";
     const m = video?.videoMediaMetadata;
     const dims = m?.width ? [m.width, m.height ?? null, m.durationMillis ? Math.round(Number(m.durationMillis) / 1000) : null] : [old?.width ?? null, old?.height ?? null, old?.duration ?? null];
     const opts = [p.playlist || null, p.yt_priv || null, p.fb_fmt || null, p.skip || null];
@@ -76,6 +76,7 @@ export async function syncFromDrive(userId: number) {
     const vName = video?.name ?? old?.video_name ?? null;
     const vSize = video ? Number(video.size) : posted ? old?.video_size ?? null : null;
     const ids = [p.yt_id ?? null, p.fb_id ?? null, p.ig_id ?? null];
+    const pin = p.at_date && isDate(p.at_date) && p.at_hour ? [p.at_date, Number(p.at_hour)] : [null, null];
     if (old) {
       await exec(
         `UPDATE videos SET post_date = ?, position = ?, folder_name = ?, status = ?, video_name = ?, video_size = ?, has_thumbnail = ?, yt_id = ?, fb_id = ?, ig_id = ?, fails = ?, error = ?,
@@ -84,8 +85,8 @@ export async function syncFromDrive(userId: number) {
         [date, pos, item.name, status, vName, vSize, thumb ? 1 : 0, ...ids, fails, fails ? p.last_error ?? null : null, ...dims, ...opts, status, old.id],
       );
       if (old.status !== status && status === "posted") await logActivity(userId, "posted", `Posted: ${title}`, old.id);
-      if (old.status !== status && status === "failed") await logActivity(userId, "error", `Failed 3 times: ${title}`, old.id);
-      await exec("UPDATE videos SET audio_name = ?, vid_vol = ?, manual = ? WHERE id = ?", [...extra, p.manual === "1" ? 1 : 0, old.id]);
+      if (old.status !== status && status === "failed") await logActivity(userId, "error", `Not posted: ${title}${p.last_error ? ` (${p.last_error})` : ""}. Post it now or pick a new time.`, old.id);
+      await exec("UPDATE videos SET audio_name = ?, vid_vol = ?, manual = ?, at_date = ?, at_hour = ? WHERE id = ?", [...extra, p.manual === "1" ? 1 : 0, ...pin, old.id]);
       if (fails > old.fails && p.last_error) await logActivity(userId, "error", `Post failed (try ${fails}): ${p.last_error}`, old.id);
     } else {
       await exec(
@@ -94,7 +95,7 @@ export async function syncFromDrive(userId: number) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'posted', NOW(), NULL))`,
         [userId, date, pos, item.name, title.slice(0, 300), desc, status, item.id, vName, vSize, thumb ? 1 : 0, ...ids, fails, ...dims, ...opts, ...extra, status],
       );
-      if (p.manual === "1") await exec("UPDATE videos SET manual = 1 WHERE user_id = ? AND drive_folder_id = ?", [userId, item.id]);
+      await exec("UPDATE videos SET manual = ?, at_date = ?, at_hour = ? WHERE user_id = ? AND drive_folder_id = ?", [p.manual === "1" ? 1 : 0, ...pin, userId, item.id]);
       added++;
     }
   };
@@ -144,41 +145,70 @@ export async function planToday(userId: number) {
   const p = await getPosting(userId);
   const today = istDate();
   const rule = ruleFor(today, planCfg(p));
-  const n = (await waiting(userId)).filter((v) => v.post_date <= today).length + (await postedOn(userId, today));
-  return { rule, hours: hoursFor(rule, n).map(pad), mode: p.mode, window: p.window };
+  const hours = new Set<number>();
+  for (const s of (await slots(userId)).values()) if (s.date === today && s.hour != null) hours.add(s.hour);
+  const list = rule.mode === "fixed" ? rule.hours : [...hours].sort((a, b) => a - b);
+  return { rule, hours: list.map(pad), mode: p.mode, window: p.window };
 }
 
-/* When each waiting video goes out. A day's videos are spread over that day's posting hours; videos never go
-   out before their date; a day the poster could not finish rolls over to the next day first. */
-export async function schedule(userId: number, days = 30) {
-  const queue = await waiting(userId);
+export type SlotState = "scheduled" | "missed" | "failed" | "no_time" | "posted" | "posting";
+export type Slot = { date: string; hour: number | null; at: string | null; state: SlotState };
+
+/* Every video's own posting time. A video's day is its folder date, or the date the user picked (Reschedule).
+   A video that failed or missed its hour keeps no claim on later hours; it waits for Post now or a new time. */
+export async function slots(userId: number, days = 60) {
+  const all = await rows<Pick<Video, "id" | "post_date" | "position" | "status" | "fails" | "at_date" | "at_hour">>(
+    "SELECT id, post_date, position, status, fails, at_date, at_hour FROM videos WHERE user_id = ?", [userId]);
   const cfg = planCfg(await getPosting(userId));
-  const out: { id: number; at: string; title: string; status: Status; date: string }[] = [];
   const now = Date.now();
-  const today = istDate();
-  const doneToday = await postedOn(userId, today);
-  for (let d = 0; d < days && queue.length; d++) {
-    const date = addDays(today, d);
-    const avail = queue.filter((v) => v.post_date <= date).length;
-    const hours = hoursFor(ruleFor(date, cfg), avail + (d === 0 ? doneToday : 0));
-    let times = hours.map((h) => istTs(date, pad(h)));
-    if (d === 0) {
-      /* videos only go out at the posting hours; an hour that passed without a post is not made up in between,
-         the next posting hour simply takes the next video. The current hour still counts if its post hasn't gone yet. */
-      const started = times.filter((t) => t <= now);
-      const current = started.length && started[started.length - 1] + 3600e3 > now && doneToday < started.length;
-      times = [...(current ? [started[started.length - 1]] : []), ...times.filter((t) => t > now)];
-    }
-    for (const ts of times) {
-      /* the day's own videos keep that day's times; leftovers from earlier days take the times after them */
-      let i = queue.findIndex((v) => v.post_date === date);
-      if (i === -1) i = queue.findIndex((v) => v.post_date < date);
-      if (i === -1) break;
-      const [v] = queue.splice(i, 1);
-      out.push({ id: v.id, at: new Date(ts).toISOString(), title: v.title, status: v.status, date: v.post_date });
+  const last = addDays(istDate(), days);
+  const byDay = new Map<string, typeof all>();
+  for (const v of all) {
+    const d = v.at_date || v.post_date;
+    if (d > last) continue;
+    byDay.set(d, [...(byDay.get(d) || []), v]);
+  }
+  const out = new Map<number, Slot>();
+  for (const [date, list] of byDay) {
+    const { out: hours } = assignDay(date, cfg, list.map((v) => ({ key: v.id, pos: v.position, pin: v.at_date ? Number(v.at_hour) : null })));
+    for (const v of list) {
+      const hour = hours.get(v.id) ?? null;
+      const ts = hour == null ? null : istTs(date, pad(hour));
+      const state: SlotState = v.status === "posted" ? "posted" : v.status === "posting" ? "posting" : v.status === "failed" ? "failed" : hour == null ? "no_time" : ts! + 3600e3 <= now ? "missed" : "scheduled";
+      out.set(v.id, { date, hour, at: ts == null ? null : new Date(ts).toISOString(), state });
     }
   }
   return out;
+}
+
+/* Upcoming posts in time order (what the poster will post, and when). */
+export async function schedule(userId: number, days = 30) {
+  const map = await slots(userId, days);
+  const vids = new Map((await waiting(userId)).map((v) => [v.id, v]));
+  return [...map.entries()]
+    .filter(([id, s]) => s.state === "scheduled" && vids.has(id))
+    .map(([id, s]) => ({ id, at: s.at!, title: vids.get(id)!.title, status: vids.get(id)!.status, date: vids.get(id)!.post_date }))
+    .sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/* Pick a new day and hour for one video (or null = back to its folder's day). */
+export async function reschedule(userId: number, id: number, date: string | null, hour: number | null) {
+  const v = await videoFor(userId, id);
+  if (v.status === "posted") throw new Error("Already posted");
+  if (v.status === "posting") throw new Error("It is being posted right now");
+  if (date !== null) {
+    if (!isDate(date)) throw new Error("Pick a valid date");
+    if (!Number.isInteger(hour) || hour! < 9 || hour! > 22) throw new Error("Pick an hour between 9 AM and 10 PM");
+    const today = istDate();
+    const hourNow = new Date(Date.now() + IST).getUTCHours();
+    if (date < today || (date === today && hour! < hourNow)) throw new Error("That time has already passed");
+    const clash = (await takenHours(userId, date)).find((t) => t.hour === hour && t.id !== id);
+    if (clash) throw new Error(`${pad(hour!)} on that day already has “${clash.title.slice(0, 40)}”`);
+  }
+  await new Google(userId).setProps(v.drive_folder_id!, { at_date: date, at_hour: date ? String(hour) : null, fails: "0", last_error: null });
+  await exec("UPDATE videos SET at_date = ?, at_hour = ?, fails = 0, error = NULL, status = IF(status = 'failed', IF(video_name IS NULL, 'draft', 'ready'), status) WHERE id = ?",
+    [date, date ? hour : null, id]);
+  await logActivity(userId, "edited", date ? `Rescheduled to ${date} ${pad(hour!)}: ${v.title}` : `Back to its own day: ${v.title}`, id);
 }
 export async function nextSlot(userId: number) {
   return (await schedule(userId, 3))[0]?.at ?? "";
@@ -237,4 +267,12 @@ export async function setVideoOptions(userId: number, v: Video, o: { playlist?: 
   const vol = o.vid_vol === undefined ? v.vid_vol : o.vid_vol === "" || o.vid_vol === null ? null : VOLUMES.includes(Number(o.vid_vol)) ? Number(o.vid_vol) : v.vid_vol;
   await new Google(userId).setProps(v.drive_folder_id!, { playlist, yt_priv: priv, fb_fmt: fmt, skip, vid_vol: vol == null ? null : String(vol) });
   await exec("UPDATE videos SET playlist = ?, yt_privacy = ?, fb_format = ?, skip = ?, vid_vol = ? WHERE id = ?", [playlist, priv, fmt, skip, vol, v.id]);
+}
+
+/* Hours of a day that already belong to a video (so a rescheduled video never pushes another one aside). */
+export async function takenHours(userId: number, date: string) {
+  const map = await slots(userId, 400);
+  const titles = new Map((await rows<{ id: number; title: string }>("SELECT id, title FROM videos WHERE user_id = ?", [userId])).map((v) => [v.id, v.title]));
+  return [...map.entries()].filter(([, s]) => s.date === date && s.hour != null && s.state !== "failed" && s.state !== "missed")
+    .map(([id, s]) => ({ id, hour: s.hour!, title: titles.get(id) || "", posted: s.state === "posted" }));
 }

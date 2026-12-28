@@ -8,7 +8,7 @@ import { postNow } from "@/lib/runner";
 import { APP_DEFS, PLATFORMS, POSTING_DEFAULTS, SETTING_DEFS, getPosting, getSetting, platformOn, platforms, setSetting, signupOpen } from "@/lib/settings";
 import { enabledProviders } from "@/lib/oauth";
 import { CATEGORIES, DEFAULT_TOPICS, indiaTrending, topicTrending } from "@/lib/trending";
-import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, planToday, pushConfig, schedule, setVideoOptions, syncFromDrive, txtBody, videoFor, type Video } from "@/lib/videos";
+import { VOLUMES, TXT_NAME, createVideo, driveRoot, isDate, nextSlot, planToday, pushConfig, reschedule, schedule, setVideoOptions, slots, syncFromDrive, takenHours, txtBody, videoFor, type Slot, type Video } from "@/lib/videos";
 import { encrypt } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
@@ -143,8 +143,8 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (s) { where.push("(title LIKE ? OR description LIKE ?)"); p.push(`%${s}%`, `%${s}%`); }
     const order = st === "posted" ? "posted_at DESC" : "post_date, position, id";
     const list = await rows<Video & { eta?: string | null }>(`SELECT * FROM videos WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 500`, p);
-    const eta = new Map((await schedule(user.id, 60)).map((x) => [x.id, x.at]));
-    for (const v of list) v.eta = eta.get(v.id) ?? null;
+    const map = await slots(user.id, 60);
+    for (const v of list as (Video & { eta?: string | null; slot?: Slot | null })[]) { const sl = map.get(v.id) ?? null; v.slot = sl; v.eta = sl?.state === "scheduled" ? sl.at : null; }
     return { videos: list, counts: await counts(user.id), platforms: await platforms(user.id), posting: await getPosting(user.id), github: await githubReady(user.id) };
   },
 
@@ -204,6 +204,18 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (v.status !== "ready" && v.status !== "failed") fail("Upload the video and its description first");
     if (v.status === "failed") await new Google(user.id).setProps(v.drive_folder_id!, { fails: "0" });
     return { via: await postNow(user.id, v) };
+  },
+
+  async "videos.reschedule"({ user, body }) {
+    const date = body.date ? str(body, "date", 10) : null;
+    await reschedule(user.id, Number(body.id), date, date ? Number(body.hour) : null);
+    return {};
+  },
+
+  async "videos.taken"({ user, body }) {
+    const date = str(body, "date", 10);
+    if (!isDate(date)) fail("Pick a valid date");
+    return { taken: await takenHours(user.id, date), hourNow: new Date(Date.now() + 5.5 * 3600e3).getUTCHours(), today: new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) };
   },
 
   async "videos.retry"({ user, body }) {
