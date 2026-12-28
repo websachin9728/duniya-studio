@@ -115,7 +115,7 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     const g = new Google(uid);
     let sync: unknown = null;
     const configured = (await g.ready()) && Boolean(await getSetting(uid, "drive_root_folder_id"));
-    if (configured && Number(await getSetting(uid, "_last_sync")) < Date.now() / 1000 - 300) {
+    if (configured && Number(await getSetting(uid, "_last_sync")) < Date.now() / 1000 - 60) {
       try { sync = await syncFromDrive(uid); } catch (e: any) { sync = { error: e.message }; }
     }
     const today = await row<{ n: number }>("SELECT COUNT(*) n FROM videos WHERE user_id = ? AND status = 'posted' AND DATE(posted_at) = CURDATE()", [uid]);
