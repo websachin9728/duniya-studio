@@ -10,7 +10,7 @@ export type Video = {
   status: Status; drive_folder_id: string | null; video_name: string | null; video_size: number | null; has_thumbnail: number;
   yt_id: string | null; fb_id: string | null; ig_id: string | null; fails: number; error: string | null; posted_at: string | null; updated_at: string; created_at: string;
   width: number | null; height: number | null; duration: number | null; playlist: string | null; yt_privacy: string | null; fb_format: string | null; skip: string | null;
-  audio_name: string | null; vid_vol: number | null; manual: number; at_date: string | null; at_hour: number | null;
+  audio_name: string | null; vid_vol: number | null; manual: number; at_date: string | null; at_hour: number | null; stage: string | null; posting_since: number | null;
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -76,6 +76,7 @@ export async function syncFromDrive(userId: number) {
     const vName = video?.name ?? old?.video_name ?? null;
     const vSize = video ? Number(video.size) : posted ? old?.video_size ?? null : null;
     const ids = [p.yt_id ?? null, p.fb_id ?? null, p.ig_id ?? null];
+    const live = locked ? [p.stage ? String(p.stage).slice(0, 120) : null, Number(p.lock)] : [null, null];
     const pin = p.at_date && isDate(p.at_date) && p.at_hour ? [p.at_date, Number(p.at_hour)] : [null, null];
     if (old) {
       await exec(
@@ -86,7 +87,7 @@ export async function syncFromDrive(userId: number) {
       );
       if (old.status !== status && status === "posted") await logActivity(userId, "posted", `Posted: ${title}`, old.id);
       if (old.status !== status && status === "failed") await logActivity(userId, "error", `Not posted: ${title}${p.last_error ? ` (${p.last_error})` : ""}. Post it now or pick a new time.`, old.id);
-      await exec("UPDATE videos SET audio_name = ?, vid_vol = ?, manual = ?, at_date = ?, at_hour = ? WHERE id = ?", [...extra, p.manual === "1" ? 1 : 0, ...pin, old.id]);
+      await exec("UPDATE videos SET audio_name = ?, vid_vol = ?, manual = ?, at_date = ?, at_hour = ?, stage = ?, posting_since = ? WHERE id = ?", [...extra, p.manual === "1" ? 1 : 0, ...pin, ...live, old.id]);
       if (fails > old.fails && p.last_error) await logActivity(userId, "error", `Post failed (try ${fails}): ${p.last_error}`, old.id);
     } else {
       await exec(

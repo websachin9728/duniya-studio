@@ -277,7 +277,7 @@ const hourLabel = (h: number) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
 /* "Goes out" cell: its own time, or why it did not go out */
 function GoesOut({ v, onPick }: { v: any; onPick: () => void }) {
   if (v.status === "posted") return <>{fmtWhen(v.posted_at)}</>;
-  if (v.status === "posting") return <span className="text-sky-300">Posting now…</span>;
+  if (v.status === "posting") return <PostingNow v={v} />;
   const s = v.slot;
   if (!s) return <span className="text-[var(--color-muted)]">—</span>;
   const pin = v.at_date ? <span className="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">picked</span> : null;
@@ -336,5 +336,26 @@ function RescheduleModal({ video, onClose, onSaved }: { video: any; onClose: () 
         }}><CalendarClock className="size-4" /> Save time</AsyncButton>
       </div>
     </Modal>
+  );
+}
+
+/* Live progress while a video is being posted (the poster writes its current step; the page re-checks every 20 s) */
+function PostingNow({ v }: { v: any }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 15000); return () => clearInterval(t); }, []);
+  const mins = v.posting_since ? Math.max(0, Math.floor((Date.now() - Number(v.posting_since)) / 60000)) : null;
+  const pct = /(\d+)%/.exec(v.stage || "")?.[1];
+  const step = (v.stage || "Starting").replace(/:\s*\d+%$/, "");
+  const parts = ["Downloading", "music", "YouTube", "Facebook"];
+  const idx = Math.max(0, parts.findIndex((p) => step.includes(p)));
+  const width = pct ? 50 + Number(pct) / 2 : [10, 20, 35, 50][idx];
+  return (
+    <div className="w-52">
+      <div className="flex items-center justify-between text-xs text-sky-200"><span className="truncate">{step}{pct ? ` ${pct}%` : ""}</span><span className="ml-2 shrink-0 text-[var(--color-muted)]">{mins != null ? `${mins} min` : ""}</span></div>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+        <motion.div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-fuchsia-400" initial={false} animate={{ width: `${width}%` }} transition={{ duration: 0.8 }} />
+      </div>
+      <div className="mt-1 text-[10px] text-[var(--color-muted)]">{mins != null && mins >= 15 ? "Taking long: check the Runs page" : "Usually 3 to 8 minutes"}</div>
+    </div>
   );
 }
