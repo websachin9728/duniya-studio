@@ -145,6 +145,11 @@ const PRIVATE: Record<string, (c: Ctx) => Promise<unknown>> = {
     const list = await rows<Video & { eta?: string | null }>(`SELECT * FROM videos WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 500`, p);
     const map = await slots(user.id, 60);
     for (const v of list as (Video & { eta?: string | null; slot?: Slot | null })[]) { const sl = map.get(v.id) ?? null; v.slot = sl; v.eta = sl?.state === "scheduled" ? sl.at : null; }
+    /* in posting order: by the time each video goes out (or went out) */
+    if (st !== "posted") {
+      const key = (v: Video & { slot?: Slot | null }) => (v.status === "posted" ? String(v.posted_at ?? "") : v.slot?.at ?? `${v.post_date}T99`) + String(v.position).padStart(3, "0");
+      (list as (Video & { slot?: Slot | null })[]).sort((a, b) => key(a).localeCompare(key(b)));
+    }
     return { videos: list, counts: await counts(user.id), platforms: await platforms(user.id), posting: await getPosting(user.id), github: await githubReady(user.id) };
   },
 

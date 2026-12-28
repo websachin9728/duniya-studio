@@ -280,7 +280,7 @@ function GoesOut({ v, onPick }: { v: any; onPick: () => void }) {
   if (v.status === "posting") return <PostingNow v={v} />;
   const s = v.slot;
   if (!s) return <span className="text-[var(--color-muted)]">—</span>;
-  const pin = v.at_date ? <span className="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">picked</span> : null;
+  const pin = v.at_date ? <span className="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70" title="You picked this time with Pick a new time">new time</span> : null;
   if (s.state === "scheduled") return <span className="text-amber-200">{fmtWhen(s.at)}{pin}</span>;
   const why = s.state === "missed" ? `Missed ${fmtWhen(s.at)}` : s.state === "failed" ? "Did not go out" : "No time left that day";
   return (
